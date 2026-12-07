@@ -1,0 +1,139 @@
+import { AppError } from './errors';
+import { readSse } from './shared/sse';
+
+const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
+
+export interface GeminiCall {
+  system: string;
+  prompt: string;
+  temperature?: number;
+  maxOutputTokens?: number;
+  /** A response schema (OpenAPI subset). When set, the model replies with JSON matching it. */
+  schema?: object;
+  signal?: AbortSignal;
+}
+
+interface Part {
+  text?: string;
+  thought?: boolean;
+}
+
+interface GenerateResponse {
+  candidates?: { content?: { parts?: Part[] }; finishReason?: string }[];
+  promptFeedback?: { blockReason?: string };
+  error?: { code?: number; message?: string; status?: string };
+}
+
+/** Statuses for which the next model in the list is worth trying: unknown model, over quota, overloaded. */
+const TRY_NEXT_MODEL = new Set([404, 429, 500, 503]);
+
+export class Gemini {
+  constructor(
+    private readonly apiKey: string | undefined,
+    private readonly models: string[],
+    private readonly baseUrl = DEFAULT_BASE_URL,
+  ) {}
+
+  /** `GEMINI_BASE_URL` can point at a gateway such as Cloudflare AI Gateway (or a local stub in development). */
+  static fromEnv(env: Env): Gemini {
+    const models = env.GEMINI_MODELS.split(',').map((model) => model.trim()).filter(Boolean);
+    return new Gemini(env.GEMINI_API_KEY, models, env.GEMINI_BASE_URL || DEFAULT_BASE_URL);
+  }
+
+  /**
+   * Streams the reply, calling `onText` for every piece of text as it arrives.
+   * Model fallback only happens before the first token; after that, an error ends the stream.
+   */
+  async stream(call: GeminiCall, onText: (text: string) => Promise<void>): Promise<{ model: string; finishReason?: string }> {
+    const { response, model } = await this.send('streamGenerateContent?alt=sse', call);
+    let finishReason: string | undefined;
+    for await (const message of readSse(response.body!)) {
+      const chunk = JSON.parse(message.data) as GenerateResponse;
+      const candidate = check(chunk);
+      const text = textOf(candidate?.content?.parts);
+      if (text) await onText(text);
+      finishReason = candidate?.finishReason ?? finishReason;
+    }
+    checkFinish(finishReason);
+    return { model, finishReason };
+  }
+
+  async json<T>(call: GeminiCall & { schema: object }): Promise<T> {
+    const { response } = await this.send('generateContent', call);
+    const candidate = check((await response.json()) as GenerateResponse);
+    checkFinish(candidate?.finishReason);
+    try {
+      return JSON.parse(textOf(candidate?.content?.parts)) as T;
+    } catch {
+      throw new AppError('GEMINI_FAILED', 'Gemini 返回的结构化结果无法解析，请重试。', 502);
+    }
+  }
+
+  private async send(method: string, call: GeminiCall): Promise<{ response: Response; model: string }> {
+    if (!this.apiKey) throw new AppError('GEMINI_CONFIG', '服务端尚未配置 GEMINI_API_KEY。', 500);
+    let lastError: AppError | undefined;
+    for (const model of this.models) {
+      const response = await fetch(`${this.baseUrl}/models/${model}:${method}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': this.apiKey },
+        body: JSON.stringify(requestBody(model, call)),
+        signal: call.signal,
+      });
+      if (response.ok) return { response, model };
+      lastError = toError(response.status, await response.text());
+      console.warn(`gemini ${model} failed with ${response.status}`, lastError.message);
+      if (!TRY_NEXT_MODEL.has(response.status)) break;
+    }
+    throw lastError ?? new AppError('GEMINI_CONFIG', '没有配置可用的 Gemini 模型。', 500);
+  }
+}
+
+function requestBody(model: string, call: GeminiCall) {
+  return {
+    systemInstruction: { parts: [{ text: call.system }] },
+    contents: [{ role: 'user', parts: [{ text: call.prompt }] }],
+    generationConfig: {
+      temperature: call.temperature ?? 0.6,
+      maxOutputTokens: call.maxOutputTokens ?? 8192,
+      thinkingConfig: thinkingFor(model),
+      ...(call.schema && { responseMimeType: 'application/json', responseSchema: call.schema }),
+    },
+  };
+}
+
+/**
+ * Keeps reasoning minimal: the article must start streaming quickly, and these are reformatting and
+ * summarising tasks rather than puzzles. Gemini 3 takes a level; 2.5 Flash takes a budget (0 = off).
+ */
+function thinkingFor(model: string): object | undefined {
+  if (model.startsWith('gemini-3')) return { thinkingLevel: 'low' };
+  if (/^gemini-2\.5-flash/.test(model)) return { thinkingBudget: 0 };
+  return undefined;
+}
+
+function textOf(parts: Part[] | undefined): string {
+  return (parts ?? []).filter((part) => !part.thought).map((part) => part.text ?? '').join('');
+}
+
+function check(chunk: GenerateResponse) {
+  if (chunk.error) throw toError(chunk.error.code ?? 500, JSON.stringify(chunk));
+  if (chunk.promptFeedback?.blockReason) {
+    throw new AppError('GEMINI_BLOCKED', `Gemini 拒绝处理这段内容（${chunk.promptFeedback.blockReason}）。`, 422);
+  }
+  return chunk.candidates?.[0];
+}
+
+function checkFinish(reason: string | undefined): void {
+  if (!reason || reason === 'STOP' || reason === 'MAX_TOKENS') return;
+  throw new AppError('GEMINI_BLOCKED', `Gemini 中途停止了生成（${reason}），已生成的部分保留在页面上。`, 422);
+}
+
+function toError(status: number, body: string): AppError {
+  if (status === 429) return new AppError('GEMINI_QUOTA', 'Gemini 免费额度暂时用完了（每分钟/每日限额），请稍后再试。', 429);
+  if (status === 401 || status === 403 || (status === 400 && /API key/i.test(body))) {
+    return new AppError('GEMINI_CONFIG', '服务端的 Gemini API Key 无效或无权限。', 500);
+  }
+  if (status === 404) return new AppError('GEMINI_CONFIG', '配置的 Gemini 模型不存在或已下线。', 500);
+  if (status >= 500) return new AppError('GEMINI_UNAVAILABLE', 'Gemini 服务暂时繁忙，请稍后重试。', 503);
+  return new AppError('GEMINI_FAILED', `Gemini 请求失败（HTTP ${status}）。`, 502);
+}

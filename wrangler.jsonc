@@ -1,0 +1,29 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "yt2article",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "build": { "command": "npm run build:web" },
+  "assets": {
+    "directory": "public",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "ARTICLES", "class_name": "ArticleSession" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ArticleSession"] }],
+  "kv_namespaces": [{ "binding": "TRANSCRIPTS" }],
+  "ratelimits": [
+    { "name": "GENERATE_LIMIT", "namespace_id": "1001", "simple": { "limit": 5, "period": 60 } },
+    { "name": "SUMMARY_LIMIT", "namespace_id": "1002", "simple": { "limit": 30, "period": 60 } }
+  ],
+  "vars": {
+    // Tried in order; the next one is used when a model is over quota or unavailable.
+    "GEMINI_MODELS": "gemini-2.5-flash,gemini-2.5-flash-lite",
+    // Optional: route Gemini calls through a gateway (e.g. Cloudflare AI Gateway). Empty = Google directly.
+    "GEMINI_BASE_URL": ""
+  },
+  // Secrets (wrangler secret put): GEMINI_API_KEY, and optionally YT_PROXY_URL=http://user:pass@host:port
+  "observability": { "enabled": true }
+}

@@ -1,0 +1,3 @@
+GEMINI_API_KEY=your-ai-studio-key
+# Optional: HTTP proxy used when YouTube blocks the Worker's IP (e.g. a webshare.io proxy)
+# YT_PROXY_URL=http://user:pass@p.webshare.io:80

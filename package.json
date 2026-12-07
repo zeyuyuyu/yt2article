@@ -1,0 +1,19 @@
+{
+  "name": "yt2article",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "build:web": "esbuild web/app.ts --bundle --format=esm --target=es2022 --minify --sourcemap --outfile=public/app.js",
+    "deploy": "wrangler deploy",
+    "types": "wrangler types --strict-vars=false",
+    "typecheck": "tsc -p . && tsc -p web",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "esbuild": "^0.28.2"
+  }
+}

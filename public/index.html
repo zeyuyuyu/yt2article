@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>对话成文 · YouTube 视频生成中文文章</title>
+  <meta name="description" content="输入一个带字幕的 YouTube 视频，用 Gemini 流式生成按章节组织的中文对话文章，每章可查看 5W1H 总结。">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%233370ff'/%3E%3Cpath d='M9 11h14M9 16h10M9 21h12' stroke='white' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <a class="brand" href="/"><span class="logo" aria-hidden="true"></span>对话成文</a>
+    <span class="tagline">YouTube 字幕 → 中文文章</span>
+  </header>
+
+  <main>
+    <section class="composer" id="composer" hidden>
+      <div class="hero">
+        <h1>把一期 YouTube 对话，<br>整理成一篇好读的中文文章</h1>
+        <p>粘贴带字幕的视频链接，文章边生成边呈现，按章节组织；每一章都能查看 5W1H 总结。</p>
+      </div>
+
+      <form class="card form" id="form" novalidate>
+        <label class="field">
+          <span class="label">YouTube 视频链接</span>
+          <input id="url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://www.youtube.com/watch?v=…" required>
+        </label>
+        <label class="field">
+          <span class="label">生成要求 <em>可选</em></span>
+          <textarea id="requirement" rows="2" maxlength="500" placeholder="例如：写成给投资人看的要点摘要，语气专业，不超过 1500 字"></textarea>
+        </label>
+        <div class="chips" id="examples">
+          <span class="chips-label">试试</span>
+          <button type="button" data-url="https://www.youtube.com/watch?v=xRh2sVcNXQ8">示例视频：对话安德森</button>
+          <button type="button" data-requirement="写成给投资人看的要点摘要，语气专业简洁">投资人要点摘要</button>
+          <button type="button" data-requirement="写成给大学生的学习笔记，解释专业术语并保留英文原词">大学生学习笔记</button>
+          <button type="button" data-requirement="只整理中美 AI 竞争和监管相关的讨论，语气轻松口语化">只看中美与监管</button>
+        </div>
+        <details class="paste" id="paste">
+          <summary>手动粘贴字幕（YouTube 获取失败时使用）</summary>
+          <textarea id="transcript" rows="6" placeholder="支持 SRT / WebVTT、YouTube「显示文字稿」里复制的内容，或纯文本。填写后将直接使用这里的字幕。"></textarea>
+        </details>
+        <div class="form-actions">
+          <button class="primary" type="submit">生成文章</button>
+          <span class="hint">⌘ / Ctrl + Enter</span>
+        </div>
+        <p class="form-error" id="form-error" role="alert" hidden></p>
+      </form>
+    </section>
+
+    <section class="reader" id="reader" hidden>
+      <nav class="toc" id="toc" aria-label="目录"></nav>
+      <article class="doc">
+        <div class="video" id="video"></div>
+        <div class="spec" id="spec" hidden></div>
+        <div class="status" id="status" role="status" aria-live="polite"></div>
+        <div class="article" id="article"></div>
+        <div class="doc-actions" id="doc-actions" hidden>
+          <button type="button" data-action="copy">复制 Markdown</button>
+          <button type="button" data-action="download">下载 .md</button>
+          <button type="button" data-action="link">复制链接</button>
+          <button type="button" data-action="new" class="primary">新建一篇</button>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <aside class="player" id="player" hidden></aside>
+</body>
+</html>
