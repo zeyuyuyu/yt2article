@@ -2,7 +2,7 @@
 
 输入一个带字幕的 YouTube 视频链接，Gemini 会把字幕整理成一篇按章节组织的中文文章，边生成边渲染；每一章标题旁的 **5W1H** 按钮可以查看该章的结构化总结。
 
-- 在线地址：<!-- DEPLOY_URL -->
+- 在线地址：https://yt2article.zeyuwang-task-agent.workers.dev
 - 技术栈：TypeScript · Cloudflare Workers（静态资源 + Durable Objects + KV + Rate Limiting）· Gemini API（AI Studio 免费额度）
 - 运行时依赖：**0**（前后端都没有第三方运行时库，开发依赖只有 wrangler / typescript / esbuild / vitest）
 
@@ -38,8 +38,8 @@ GET  /api/articles/:id   （永久链接）  ───────────�
 
 1. **内置字幕**：示例视频 `xRh2sVcNXQ8` 的字幕随代码打包（`fixtures/`），任何情况下都能演示。
 2. **KV 缓存**：成功获取过的字幕缓存 7 天，避免重复请求 YouTube。
-3. **YouTube 实时获取**（`innertube.ts`）：YouTube 网页播放器现在要求浏览器生成的 PO Token 才能下载字幕，Worker 里无法生成；因此和常见的开源字幕工具一样，调用 InnerTube `player` 接口（Android 客户端）拿到字幕轨道，按「与语音语言一致的人工字幕 → 自动字幕 → 其他人工字幕」的顺序选轨，再下载 timedtext XML（兼容 classic 与 srv3 两种格式，处理二次转义的实体）。视频详情（标题、频道、时长、简介）也来自同一个响应。
-4. **代理重试**（`proxy.ts`）：YouTube 常把云服务 IP 当作机器人拦截。Workers 的 `fetch()` 不能配代理，所以用 `cloudflare:sockets` 自己实现了一个最小 HTTPS-over-proxy 客户端：TCP 连接代理 → `CONNECT` 隧道（Basic 认证）→ `startTls()` 与目标站握手 → 发送 HTTP/1.1 请求并解析响应（含 chunked 解码）。只在直连被拦截时启用，配置 `YT_PROXY_URL`（如 webshare.io 的代理）即可。
+3. **YouTube 实时获取**（`innertube.ts`）：YouTube 网页播放器现在要求浏览器生成的 PO Token 才能下载字幕，Worker 里无法生成；因此和常见的开源字幕工具一样，调用 InnerTube `player` 接口（Android 客户端）拿到字幕轨道，按「原声语言的人工字幕 → 原声语言的自动字幕 → 其他字幕」的顺序选轨。原声语言取默认音轨的语言：带 AI 配音的视频每条配音音轨都有一条自动字幕，只看第一条自动字幕会给英文访谈选上阿拉伯语字幕（实测踩到过）。完全无法判断原声时优先中文人工字幕。选好后再下载 timedtext XML（兼容 classic 与 srv3 两种格式，处理二次转义的实体）。视频详情（标题、频道、时长、简介）也来自同一个响应。
+4. **代理重试**（`proxy.ts`）：YouTube 常把云服务 IP 当作机器人拦截。Workers 的 `fetch()` 不能配代理，所以用 `cloudflare:sockets` 自己实现了一个最小 HTTPS-over-proxy 客户端：TCP 连接代理 → `CONNECT` 隧道（Basic 认证）→ `startTls()` 与目标站握手 → 发送 HTTP/1.1 请求并解析响应（含 chunked 解码）。只在直连被拦截时启用，配置 `YT_PROXY_URL`（如 webshare.io 的代理）即可。实测：同样的请求从本地网络测了 7 个带字幕的视频，全部成功，从 Cloudflare 出口只有最初两次成功，之后 player 接口一律返回 `LOGIN_REQUIRED: Sign in to confirm you’re not a bot`。所以线上必须配代理；每次被拦截都会打一条带原因的结构化日志。
 5. **手动粘贴**：以上都失败时，页面会提示「粘贴字幕后重试」。支持 SRT、WebVTT（自动去掉滚动字幕的重复行）、从 YouTube「显示文字稿」复制的内容、`[m:ss]` 行和纯文本；标题和频道通过 YouTube 公开的 oEmbed 接口补齐。
 
 **送给模型之前的处理**：零碎的字幕片段合并成约 45 秒一段，每段带 `[m:ss]` 时间戳（让模型能给章节标注起始时间），连同标题、频道、时长和简介（简介里通常有嘉宾姓名和官方章节，是判断说话人的关键线索）一起组成上下文；超过 40 万字符时截断并告知模型。

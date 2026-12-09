@@ -6,7 +6,8 @@ export type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 
 /** YouTube refused the request as bot traffic; worth retrying through a proxy. */
 export class YouTubeBlockedError extends AppError {
-  constructor() {
+  /** `detail` says which request was refused and how, for the logs. */
+  constructor(readonly detail: string) {
     super('YOUTUBE_BLOCKED', 'YouTube 拦截了服务器的请求（人机验证）。请稍后重试，或在「粘贴字幕」中手动提供字幕。', 503);
   }
 }
@@ -48,7 +49,7 @@ export async function fetchYouTubeTranscript(videoId: string, fetcher = defaultF
     headers: HEADERS,
     body: JSON.stringify({ context: { client: CLIENT }, videoId }),
   });
-  if (response.status === 429) throw new YouTubeBlockedError();
+  if (response.status === 429) throw new YouTubeBlockedError('player: HTTP 429');
   if (!response.ok) throw new AppError('YOUTUBE_FAILED', `YouTube 返回了错误（HTTP ${response.status}），请稍后重试。`, 502);
 
   const player = (await response.json()) as PlayerResponse;
@@ -59,7 +60,7 @@ export async function fetchYouTubeTranscript(videoId: string, fetcher = defaultF
   if (!track) throw new AppError('NO_CAPTIONS', '这个视频没有字幕。请换一个带字幕的视频，或在「粘贴字幕」中手动提供。', 422);
 
   const captions = await fetcher(track.baseUrl.replace(/&fmt=[^&]*/, ''), { headers: { 'user-agent': HEADERS['user-agent'] } });
-  if (captions.status === 429) throw new YouTubeBlockedError();
+  if (captions.status === 429) throw new YouTubeBlockedError('timedtext: HTTP 429');
   const segments = parseTimedText(await captions.text());
   if (!segments.length) throw new AppError('YOUTUBE_FAILED', 'YouTube 返回了空字幕，请稍后重试，或在「粘贴字幕」中手动提供。', 502);
 
@@ -81,7 +82,7 @@ export async function fetchYouTubeTranscript(videoId: string, fetcher = defaultF
 function checkPlayable(player: PlayerResponse, hasCaptions: boolean): void {
   const { status, reason = '' } = player.playabilityStatus ?? {};
   if (status === 'OK' || (hasCaptions && status !== 'LOGIN_REQUIRED')) return;
-  if (/bot|sign in to confirm/i.test(reason)) throw new YouTubeBlockedError();
+  if (/bot|sign in to confirm/i.test(reason)) throw new YouTubeBlockedError(`player: ${status} ${reason}`);
   if (status === 'LOGIN_REQUIRED') throw new AppError('VIDEO_UNAVAILABLE', '这个视频需要登录才能观看（私享视频或有年龄限制），无法读取字幕。', 422);
   if (status === 'ERROR') throw new AppError('VIDEO_UNAVAILABLE', '找不到这个视频，它可能不存在或已被删除。', 404);
   if (status === 'LIVE_STREAM_OFFLINE' || player.videoDetails?.isLiveContent) {

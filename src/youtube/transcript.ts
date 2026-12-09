@@ -37,7 +37,9 @@ export async function loadTranscript(videoId: string, env: Env): Promise<{ trans
   try {
     transcript = await fetchYouTubeTranscript(videoId);
   } catch (error) {
-    if (!(error instanceof YouTubeBlockedError) || !env.YT_PROXY_URL) throw error;
+    if (!(error instanceof YouTubeBlockedError)) throw error;
+    console.warn(JSON.stringify({ event: 'youtube_blocked', videoId, detail: error.detail, retryViaProxy: Boolean(env.YT_PROXY_URL) }));
+    if (!env.YT_PROXY_URL) throw error;
     transcript = await fetchYouTubeTranscript(videoId, proxyFetcher(env.YT_PROXY_URL));
   }
   await env.TRANSCRIPTS.put(cacheKey(videoId), JSON.stringify(transcript), { expirationTtl: CACHE_TTL_SECONDS });
