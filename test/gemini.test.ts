@@ -9,7 +9,11 @@ function sse(...chunks: object[]): Response {
 
 const text = (t: string, finishReason?: string) => ({ candidates: [{ content: { parts: [{ text: t }] }, finishReason }] });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 describe('Gemini.stream', () => {
   it('streams text, skipping thought parts', async () => {
@@ -59,6 +63,35 @@ describe('Gemini.json', () => {
     expect(await new Gemini('key', ['m1']).json({ system: 's', prompt: 'p', schema })).toEqual({ who: 'Marc' });
     const body = JSON.parse(fetchMock.mock.calls[0][1]!.body as string);
     expect(body.generationConfig).toMatchObject({ responseMimeType: 'application/json', responseSchema: schema });
+  });
+
+  /** A fetch that answers instantly for `fast` and otherwise waits until its signal aborts. */
+  const slowExcept = (fast: string) =>
+    vi.fn((url: string, init?: RequestInit) =>
+      url.includes(`/${fast}:`)
+        ? Promise.resolve(Response.json(text('{"who":"Marc"}', 'STOP')))
+        : new Promise<Response>((_, reject) => init!.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))),
+    );
+
+  it('moves on when a model is too slow to answer', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetchMock = slowExcept('m2');
+    vi.stubGlobal('fetch', fetchMock);
+    const result = new Gemini('key', ['m1', 'm2']).json({ system: 's', prompt: 'p', schema: {} });
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(await result).toEqual({ who: 'Marc' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops on the caller's abort instead of trying the next model", async () => {
+    const fetchMock = slowExcept('none');
+    vi.stubGlobal('fetch', fetchMock);
+    const caller = new AbortController();
+    const result = new Gemini('key', ['m1', 'm2']).json({ system: 's', prompt: 'p', schema: {}, signal: caller.signal });
+    caller.abort();
+    await expect(result).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 

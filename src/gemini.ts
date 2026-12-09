@@ -26,6 +26,12 @@ interface GenerateResponse {
 
 /** Statuses for which the next model in the list is worth trying: unknown model, over quota, overloaded. */
 const TRY_NEXT_MODEL = new Set([404, 429, 500, 503]);
+/**
+ * Structured calls (requirement parsing, 5W1H) take 2–7 s, but free-tier latency swings: the same Lite
+ * model was measured at 28 s an hour after answering in 3 s. A model that has not answered by then is
+ * treated as unavailable and the next one is tried.
+ */
+const JSON_ATTEMPT_MS = 12_000;
 
 export class Gemini {
   constructor(
@@ -65,7 +71,7 @@ export class Gemini {
   }
 
   async json<T>(call: GeminiCall & { schema: object }): Promise<T> {
-    const { response } = await this.send('generateContent', call);
+    const { response } = await this.send('generateContent', call, JSON_ATTEMPT_MS);
     const candidate = check((await response.json()) as GenerateResponse);
     checkFinish(candidate?.finishReason);
     try {
@@ -75,16 +81,30 @@ export class Gemini {
     }
   }
 
-  private async send(method: string, call: GeminiCall): Promise<{ response: Response; model: string }> {
+  /** `attemptMs` bounds each model's wait for response headers (for generateContent, the whole answer). */
+  private async send(method: string, call: GeminiCall, attemptMs?: number): Promise<{ response: Response; model: string }> {
     if (!this.apiKey) throw new AppError('GEMINI_CONFIG', '服务端尚未配置 GEMINI_API_KEY。', 500);
     let lastError: AppError | undefined;
     for (const model of this.models) {
-      const response = await fetch(`${this.baseUrl}/models/${model}:${method}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-goog-api-key': this.apiKey },
-        body: JSON.stringify(requestBody(model, call)),
-        signal: call.signal,
-      });
+      const attempt = new AbortController();
+      const timer = attemptMs ? setTimeout(() => attempt.abort(), attemptMs) : null;
+      let response: Response;
+      try {
+        response = await fetch(`${this.baseUrl}/models/${model}:${method}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-goog-api-key': this.apiKey },
+          body: JSON.stringify(requestBody(model, call)),
+          signal: call.signal ? AbortSignal.any([call.signal, attempt.signal]) : attempt.signal,
+        });
+      } catch (error) {
+        // Only our own deadline moves on to the next model; the caller's abort ends the call.
+        if (!attempt.signal.aborted || call.signal?.aborted) throw error;
+        lastError = new AppError('GEMINI_UNAVAILABLE', 'Gemini 响应太慢，请稍后重试。', 504);
+        console.warn(`gemini ${model} gave no answer within ${attemptMs} ms`);
+        continue;
+      } finally {
+        clearTimeout(timer);
+      }
       if (response.ok) return { response, model };
       lastError = toError(response.status, await response.text());
       console.warn(`gemini ${model} failed with ${response.status}`, lastError.message);
