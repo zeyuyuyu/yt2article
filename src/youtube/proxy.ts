@@ -38,21 +38,24 @@ export function proxyFetcher(proxyUrl: string, timeoutMs = 20_000): Fetcher {
   };
 }
 
+/**
+ * Writes the request head in the order real clients use, Host first. `Headers` iterates alphabetically,
+ * which put Host after Content-Type, and YouTube's bot check refused every such request through a proxy
+ * that passed plain curl. No Accept-Encoding, so the body comes back uncompressed.
+ */
 function serializeRequest(target: URL, init: RequestInit): Uint8Array {
   const body = typeof init.body === 'string' ? encoder.encode(init.body) : new Uint8Array();
-  const headers = new Headers(init.headers);
-  headers.set('host', target.host);
-  headers.set('connection', 'close');
-  headers.set('accept-encoding', 'identity');
-  if (body.length) headers.set('content-length', String(body.length));
-  const head = [`${init.method ?? 'GET'} ${target.pathname}${target.search} HTTP/1.1`];
-  headers.forEach((value, name) => head.push(`${name}: ${value}`));
+  const head = [`${init.method ?? 'GET'} ${target.pathname}${target.search} HTTP/1.1`, `Host: ${target.host}`];
+  new Headers(init.headers).forEach((value, name) => head.push(`${name}: ${value}`));
+  head.push('Accept: */*');
+  if (body.length) head.push(`Content-Length: ${body.length}`);
+  head.push('Connection: close');
   return concat([encoder.encode(`${head.join('\r\n')}\r\n\r\n`), body]);
 }
 
 function parseResponse(raw: Uint8Array): Response {
   const headEnd = indexOf(raw, CRLF2);
-  if (headEnd === -1) throw new Error('malformed HTTP response from proxy tunnel');
+  if (headEnd === -1) throw new Error(`malformed HTTP response from proxy tunnel (${raw.length} bytes)`);
   const [statusLine, ...lines] = decoder.decode(raw.subarray(0, headEnd)).split('\r\n');
   const headers = new Headers();
   for (const line of lines) {

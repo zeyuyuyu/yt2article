@@ -4,7 +4,7 @@ import type { Segment, Transcript } from './transcript';
 /** The subset of `fetch` the YouTube client needs, so the proxy tunnel can stand in for it. */
 export type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 
-/** YouTube refused the request as bot traffic; worth retrying through a proxy. */
+/** YouTube refused the request as bot traffic; worth retrying on another route. */
 export class YouTubeBlockedError extends AppError {
   /** `detail` says which request was refused and how, for the logs. */
   constructor(readonly detail: string) {
@@ -19,7 +19,6 @@ const CLIENT = { clientName: 'ANDROID', clientVersion: '20.10.38', hl: 'en', gl:
 const HEADERS = {
   'content-type': 'application/json',
   'user-agent': `com.google.android.youtube/${CLIENT.clientVersion} (Linux; U; Android 14) gzip`,
-  'accept-language': 'en-US,en;q=0.9',
 };
 
 interface CaptionTrack {
@@ -41,28 +40,26 @@ interface PlayerResponse {
   };
 }
 
-const defaultFetcher: Fetcher = (url, init) => fetch(url, init);
+/** A way out to YouTube: the Worker's own `fetch`, or a proxy tunnel. `name` goes into the logs. */
+export interface Route {
+  name: string;
+  fetch: Fetcher;
+}
 
-export async function fetchYouTubeTranscript(videoId: string, fetcher = defaultFetcher): Promise<Transcript> {
-  const response = await fetcher(PLAYER_URL, {
-    method: 'POST',
-    headers: HEADERS,
-    body: JSON.stringify({ context: { client: CLIENT }, videoId }),
-  });
-  if (response.status === 429) throw new YouTubeBlockedError('player: HTTP 429');
-  if (!response.ok) throw new AppError('YOUTUBE_FAILED', `YouTube 返回了错误（HTTP ${response.status}），请稍后重试。`, 502);
+export const DIRECT: Route = { name: 'direct', fetch: (url, init) => fetch(url, init) };
 
-  const player = (await response.json()) as PlayerResponse;
+/**
+ * Every request goes out on the first route and moves to the next only when YouTube refuses it or the
+ * route itself fails. Per request rather than per transcript: through datacenter proxies the player call
+ * often passes while the caption download is rate-limited, and caption URLs are not bound to an IP
+ * (`ip=0.0.0.0`), so each step can take whichever route works.
+ */
+export async function fetchYouTubeTranscript(videoId: string, routes: Route[] = [DIRECT]): Promise<Transcript> {
+  const player = await firstOpenRoute(routes, 'player', (fetch) => requestPlayer(fetch, videoId));
   const { captionTracks: tracks = [], audioTracks = [], defaultAudioTrackIndex = 0 } = player.captions?.playerCaptionsTracklistRenderer ?? {};
-  checkPlayable(player, tracks.length > 0);
-
   const track = pickTrack(tracks, audioTracks[defaultAudioTrackIndex]?.audioTrackId?.split('.')[0]);
   if (!track) throw new AppError('NO_CAPTIONS', '这个视频没有字幕。请换一个带字幕的视频，或在「粘贴字幕」中手动提供。', 422);
-
-  const captions = await fetcher(track.baseUrl.replace(/&fmt=[^&]*/, ''), { headers: { 'user-agent': HEADERS['user-agent'] } });
-  if (captions.status === 429) throw new YouTubeBlockedError('timedtext: HTTP 429');
-  const segments = parseTimedText(await captions.text());
-  if (!segments.length) throw new AppError('YOUTUBE_FAILED', 'YouTube 返回了空字幕，请稍后重试，或在「粘贴字幕」中手动提供。', 502);
+  const segments = await firstOpenRoute(routes, 'timedtext', (fetch) => requestCaptions(fetch, track));
 
   const details = player.videoDetails;
   return {
@@ -79,10 +76,46 @@ export async function fetchYouTubeTranscript(videoId: string, fetcher = defaultF
   };
 }
 
+async function requestPlayer(fetch: Fetcher, videoId: string): Promise<PlayerResponse> {
+  const response = await fetch(PLAYER_URL, { method: 'POST', headers: HEADERS, body: JSON.stringify({ context: { client: CLIENT }, videoId }) });
+  if (response.status === 429) throw new YouTubeBlockedError('HTTP 429');
+  if (!response.ok) throw new AppError('YOUTUBE_FAILED', `YouTube 返回了错误（HTTP ${response.status}），请稍后重试。`, 502);
+  const player = (await response.json()) as PlayerResponse;
+  checkPlayable(player, Boolean(player.captions?.playerCaptionsTracklistRenderer?.captionTracks?.length));
+  return player;
+}
+
+async function requestCaptions(fetch: Fetcher, track: CaptionTrack): Promise<Segment[]> {
+  const response = await fetch(track.baseUrl.replace(/&fmt=[^&]*/, ''), { headers: { 'user-agent': HEADERS['user-agent'] } });
+  if (response.status === 429) throw new YouTubeBlockedError('HTTP 429');
+  const segments = parseTimedText(await response.text());
+  if (!segments.length) throw new AppError('YOUTUBE_FAILED', 'YouTube 返回了空字幕，请稍后重试，或在「粘贴字幕」中手动提供。', 502);
+  return segments;
+}
+
+/**
+ * Runs `request` on each route in turn. A refusal (bot check, HTTP 429) or a failure of the route itself
+ * (network or proxy error) moves on to the next route; a definite answer such as "no captions" does not.
+ */
+async function firstOpenRoute<T>(routes: Route[], step: string, request: (fetch: Fetcher) => Promise<T>): Promise<T> {
+  let blocked: YouTubeBlockedError | undefined;
+  for (const route of routes) {
+    try {
+      return await request(route.fetch);
+    } catch (error) {
+      if (error instanceof AppError && !(error instanceof YouTubeBlockedError)) throw error;
+      if (error instanceof YouTubeBlockedError) blocked = error;
+      const detail = error instanceof YouTubeBlockedError ? error.detail : String(error);
+      console.warn(JSON.stringify({ event: 'youtube_route_failed', step, route: route.name, detail }));
+    }
+  }
+  throw blocked ?? new AppError('YOUTUBE_FAILED', '暂时连不上 YouTube，请稍后重试，或在「粘贴字幕」中手动提供。', 502);
+}
+
 function checkPlayable(player: PlayerResponse, hasCaptions: boolean): void {
   const { status, reason = '' } = player.playabilityStatus ?? {};
   if (status === 'OK' || (hasCaptions && status !== 'LOGIN_REQUIRED')) return;
-  if (/bot|sign in to confirm/i.test(reason)) throw new YouTubeBlockedError(`player: ${status} ${reason}`);
+  if (/bot|sign in to confirm/i.test(reason)) throw new YouTubeBlockedError(`${status}: ${reason}`);
   if (status === 'LOGIN_REQUIRED') throw new AppError('VIDEO_UNAVAILABLE', '这个视频需要登录才能观看（私享视频或有年龄限制），无法读取字幕。', 422);
   if (status === 'ERROR') throw new AppError('VIDEO_UNAVAILABLE', '找不到这个视频，它可能不存在或已被删除。', 404);
   if (status === 'LIVE_STREAM_OFFLINE' || player.videoDetails?.isLiveContent) {

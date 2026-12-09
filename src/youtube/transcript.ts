@@ -2,7 +2,7 @@ import { AppError } from '../errors';
 import { formatTime, toSeconds } from '../shared/markdown';
 import type { TranscriptSource, VideoMeta } from '../shared/types';
 import demo from './fixtures/xRh2sVcNXQ8.json';
-import { fetchYouTubeTranscript, YouTubeBlockedError } from './innertube';
+import { DIRECT, fetchYouTubeTranscript, type Route } from './innertube';
 import { proxyFetcher } from './proxy';
 
 export interface Segment {
@@ -25,7 +25,7 @@ const BUILTIN: Record<string, Transcript> = { [demo.video.videoId]: { ...demo, t
 const CACHE_TTL_SECONDS = 7 * 24 * 3600;
 const cacheKey = (videoId: string) => `transcript:v1:${videoId}`;
 
-/** Bundled → KV cache → YouTube (directly, then through the proxy if YouTube blocks the Worker's IP). */
+/** Bundled → KV cache → YouTube (each request directly first, then through the proxies in `YT_PROXY_URL`). */
 export async function loadTranscript(videoId: string, env: Env): Promise<{ transcript: Transcript; source: TranscriptSource }> {
   const builtin = BUILTIN[videoId];
   if (builtin) return { transcript: builtin, source: 'builtin' };
@@ -33,17 +33,18 @@ export async function loadTranscript(videoId: string, env: Env): Promise<{ trans
   const cached = await env.TRANSCRIPTS.get<Transcript>(cacheKey(videoId), 'json');
   if (cached) return { transcript: cached, source: 'cache' };
 
-  let transcript: Transcript;
-  try {
-    transcript = await fetchYouTubeTranscript(videoId);
-  } catch (error) {
-    if (!(error instanceof YouTubeBlockedError)) throw error;
-    console.warn(JSON.stringify({ event: 'youtube_blocked', videoId, detail: error.detail, retryViaProxy: Boolean(env.YT_PROXY_URL) }));
-    if (!env.YT_PROXY_URL) throw error;
-    transcript = await fetchYouTubeTranscript(videoId, proxyFetcher(env.YT_PROXY_URL));
-  }
+  const transcript = await fetchYouTubeTranscript(videoId, [DIRECT, ...proxyRoutes(env.YT_PROXY_URL)]);
   await env.TRANSCRIPTS.put(cacheKey(videoId), JSON.stringify(transcript), { expirationTtl: CACHE_TTL_SECONDS });
   return { transcript, source: 'youtube' };
+}
+
+/** `YT_PROXY_URL` holds one or more `http://user:pass@host:port` URLs, comma-separated, tried in order. */
+export function proxyRoutes(setting = ''): Route[] {
+  return setting
+    .split(',')
+    .map((url) => url.trim())
+    .filter(Boolean)
+    .map((url) => ({ name: `proxy ${new URL(url).host}`, fetch: proxyFetcher(url) }));
 }
 
 const CUE_TIMING = /^((?:\d+:)?\d{1,2}:\d{2})[.,]\d{1,3}\s*-->/;

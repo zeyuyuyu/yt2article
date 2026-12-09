@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { parseTimedText, pickTrack } from '../src/youtube/innertube';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fetchYouTubeTranscript, parseTimedText, pickTrack, type Route } from '../src/youtube/innertube';
 import { dechunk } from '../src/youtube/proxy';
 import { parsePastedTranscript, transcriptToPrompt, type Transcript } from '../src/youtube/transcript';
 import { parseVideoId } from '../src/youtube/url';
@@ -130,5 +130,52 @@ describe('dechunk', () => {
   it('decodes chunked transfer encoding', () => {
     const body = new TextEncoder().encode('5\r\nhello\r\n7;ext=1\r\n, world\r\n0\r\n\r\n');
     expect(new TextDecoder().decode(dechunk(body))).toBe('hello, world');
+  });
+});
+
+describe('fetchYouTubeTranscript routes', () => {
+  const player = {
+    playabilityStatus: { status: 'OK' },
+    videoDetails: { videoId: 'abc', title: 'Talk', author: 'Channel', lengthSeconds: '60' },
+    captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ baseUrl: 'https://www.youtube.com/api/timedtext?v=abc&fmt=srv3', languageCode: 'en', kind: 'asr' }] } },
+  };
+  const botCheck = { playabilityStatus: { status: 'LOGIN_REQUIRED', reason: 'Sign in to confirm you’re not a bot' } };
+  const captions = '<transcript><text start="1.5" dur="2">hello &amp;amp; world</text></transcript>';
+  const route = (name: string, respond: (isPlayer: boolean) => Response | Promise<Response>): Route & { fetch: ReturnType<typeof vi.fn> } => ({
+    name,
+    fetch: vi.fn(async (url: string) => respond(url.includes('/player'))),
+  });
+
+  beforeEach(() => void vi.spyOn(console, 'warn').mockImplementation(() => {}));
+  afterEach(() => vi.restoreAllMocks());
+
+  it('lets each request take the first route YouTube accepts', async () => {
+    // What production showed: the Worker's IP fails the player's bot check, the proxy passes it but is
+    // rate-limited on captions, and the caption URL works from anywhere.
+    const direct = route('direct', (isPlayer) => (isPlayer ? Response.json(botCheck) : new Response(captions)));
+    const proxy = route('proxy', (isPlayer) => (isPlayer ? Response.json(player) : new Response('', { status: 429 })));
+    const transcript = await fetchYouTubeTranscript('abc', [direct, proxy]);
+    expect(transcript.segments).toEqual([{ start: 1.5, text: 'hello & world' }]);
+    expect(direct.fetch).toHaveBeenCalledTimes(2);
+    expect(proxy.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves on when a route itself fails', async () => {
+    const broken = route('proxy 1', () => Promise.reject(new Error('malformed HTTP response from proxy tunnel (0 bytes)')));
+    const working = route('proxy 2', (isPlayer) => (isPlayer ? Response.json(player) : new Response(captions)));
+    expect((await fetchYouTubeTranscript('abc', [broken, working])).video.title).toBe('Talk');
+  });
+
+  it('does not retry a definite answer', async () => {
+    const direct = route('direct', () => Response.json({ playabilityStatus: { status: 'ERROR', reason: 'This video is unavailable' } }));
+    const proxy = route('proxy', () => Response.json(player));
+    await expect(fetchYouTubeTranscript('abc', [direct, proxy])).rejects.toMatchObject({ code: 'VIDEO_UNAVAILABLE' });
+    expect(proxy.fetch).not.toHaveBeenCalled();
+  });
+
+  it('reports the block when every route is refused', async () => {
+    const direct = route('direct', () => Response.json(botCheck));
+    const proxy = route('proxy', () => new Response('', { status: 429 }));
+    await expect(fetchYouTubeTranscript('abc', [direct, proxy])).rejects.toMatchObject({ code: 'YOUTUBE_BLOCKED' });
   });
 });

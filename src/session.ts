@@ -173,10 +173,14 @@ export class ArticleSession extends DurableObject<Env> {
       await save({ status: 'done', model });
       await emit({ type: 'done', model, truncated: finishReason === 'MAX_TOKENS' });
     } catch (error) {
-      const stopped = abort.signal.aborted;
+      // The reader went away (Stop, or the tab closed): not a failure, so keep the text and log nothing.
+      if (abort.signal.aborted) {
+        if (saved) await save({ status: 'stopped' }).catch(() => {});
+        return;
+      }
       const { body } = toAppError(error);
-      if (saved) await save(stopped ? { status: 'stopped' } : { status: 'failed', error: body }).catch(() => {});
-      if (!stopped) await emit({ type: 'error', error: body }).catch(() => {});
+      if (saved) await save({ status: 'failed', error: body }).catch(() => {});
+      await emit({ type: 'error', error: body }).catch(() => {});
     } finally {
       await writer.close().catch(() => {});
     }
