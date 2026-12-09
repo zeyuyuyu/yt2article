@@ -57,6 +57,15 @@ describe('pickTrack', () => {
     expect(pickTrack([manualDe])?.baseUrl).toBe('de');
     expect(pickTrack([])).toBeUndefined();
   });
+  it('takes the spoken language from the original audio track when the video has AI dubs', () => {
+    const asrAr = { baseUrl: 'asr-ar', languageCode: 'ar', kind: 'asr' };
+    const manualZh = { baseUrl: 'zh', languageCode: 'zh-Hans' };
+    expect(pickTrack([asrAr, manualZh, asrEn], 'en-US')?.baseUrl).toBe('asr-en');
+  });
+  it('prefers Chinese human captions when nothing says what is spoken', () => {
+    const manualZh = { baseUrl: 'zh', languageCode: 'zh-Hans' };
+    expect(pickTrack([manualEn, manualZh])?.baseUrl).toBe('zh');
+  });
 });
 
 describe('parsePastedTranscript', () => {

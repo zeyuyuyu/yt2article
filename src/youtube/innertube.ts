@@ -29,8 +29,15 @@ interface CaptionTrack {
 
 interface PlayerResponse {
   playabilityStatus?: { status?: string; reason?: string };
-  videoDetails?: { videoId: string; title: string; author: string; lengthSeconds?: string; shortDescription?: string };
-  captions?: { playerCaptionsTracklistRenderer?: { captionTracks?: CaptionTrack[] } };
+  videoDetails?: { videoId: string; title: string; author: string; lengthSeconds?: string; shortDescription?: string; isLiveContent?: boolean };
+  captions?: {
+    playerCaptionsTracklistRenderer?: {
+      captionTracks?: CaptionTrack[];
+      /** Only present for videos with several audio tracks (e.g. AI dubs); ids look like `en-US.4`. */
+      audioTracks?: { audioTrackId?: string }[];
+      defaultAudioTrackIndex?: number;
+    };
+  };
 }
 
 const defaultFetcher: Fetcher = (url, init) => fetch(url, init);
@@ -45,10 +52,10 @@ export async function fetchYouTubeTranscript(videoId: string, fetcher = defaultF
   if (!response.ok) throw new AppError('YOUTUBE_FAILED', `YouTube 返回了错误（HTTP ${response.status}），请稍后重试。`, 502);
 
   const player = (await response.json()) as PlayerResponse;
-  const tracks = player.captions?.playerCaptionsTracklistRenderer?.captionTracks ?? [];
+  const { captionTracks: tracks = [], audioTracks = [], defaultAudioTrackIndex = 0 } = player.captions?.playerCaptionsTracklistRenderer ?? {};
   checkPlayable(player, tracks.length > 0);
 
-  const track = pickTrack(tracks);
+  const track = pickTrack(tracks, audioTracks[defaultAudioTrackIndex]?.audioTrackId?.split('.')[0]);
   if (!track) throw new AppError('NO_CAPTIONS', '这个视频没有字幕。请换一个带字幕的视频，或在「粘贴字幕」中手动提供。', 422);
 
   const captions = await fetcher(track.baseUrl.replace(/&fmt=[^&]*/, ''), { headers: { 'user-agent': HEADERS['user-agent'] } });
@@ -75,19 +82,27 @@ function checkPlayable(player: PlayerResponse, hasCaptions: boolean): void {
   const { status, reason = '' } = player.playabilityStatus ?? {};
   if (status === 'OK' || (hasCaptions && status !== 'LOGIN_REQUIRED')) return;
   if (/bot|sign in to confirm/i.test(reason)) throw new YouTubeBlockedError();
-  if (status === 'LOGIN_REQUIRED') throw new AppError('VIDEO_UNAVAILABLE', '这个视频需要登录才能观看（可能有年龄限制或为私享视频）。', 422);
-  throw new AppError('VIDEO_UNAVAILABLE', `无法读取这个视频${reason ? `：${reason}` : '，它可能不存在或已被删除。'}`, 404);
+  if (status === 'LOGIN_REQUIRED') throw new AppError('VIDEO_UNAVAILABLE', '这个视频需要登录才能观看（私享视频或有年龄限制），无法读取字幕。', 422);
+  if (status === 'ERROR') throw new AppError('VIDEO_UNAVAILABLE', '找不到这个视频，它可能不存在或已被删除。', 404);
+  if (status === 'LIVE_STREAM_OFFLINE' || player.videoDetails?.isLiveContent) {
+    throw new AppError('VIDEO_UNAVAILABLE', '这是一场直播，YouTube 要等直播结束、回放生成后才提供字幕。', 422);
+  }
+  throw new AppError('VIDEO_UNAVAILABLE', `这个视频无法播放${reason ? `（YouTube：${reason}）` : ''}。`, 422);
 }
 
 /**
- * Prefers human captions in the spoken language (the language of the auto-generated track),
- * then the auto-generated track itself, then any human captions.
+ * Picks the captions closest to what is actually said: human captions in the spoken language, then the
+ * auto-generated track for it. The spoken language is the default audio track's (dubbed videos carry one
+ * auto-generated track per dub) or else the auto-generated track's. With no signal at all, Chinese human
+ * captions win, since the article is written in Chinese.
  */
-export function pickTrack(tracks: CaptionTrack[]): CaptionTrack | undefined {
+export function pickTrack(tracks: CaptionTrack[], spokenLanguage?: string): CaptionTrack | undefined {
   const base = (code: string) => code.split('-')[0].toLowerCase();
-  const auto = tracks.find((track) => track.kind === 'asr');
+  const auto = tracks.filter((track) => track.kind === 'asr');
   const manual = tracks.filter((track) => track.kind !== 'asr');
-  return (auto && manual.find((track) => base(track.languageCode) === base(auto.languageCode))) ?? auto ?? manual[0];
+  const language = base(spokenLanguage ?? auto[0]?.languageCode ?? 'zh');
+  const inLanguage = (list: CaptionTrack[]) => list.find((track) => base(track.languageCode) === language);
+  return inLanguage(manual) ?? inLanguage(auto) ?? manual[0] ?? auto[0];
 }
 
 /** Parses YouTube's timed-text XML, both the classic `<text start dur>` and the srv3 `<p t d>` format. */
