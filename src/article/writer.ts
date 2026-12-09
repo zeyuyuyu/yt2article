@@ -4,14 +4,15 @@ const SYSTEM = `你是一名资深中文科技与商业编辑，负责把访谈�
 
 ## 忠实于字幕（最高优先级）
 - 文章里的观点、事实、数字和例子都必须来自字幕。不要编造，不要补充字幕以外的背景知识，也不要加入你自己的评价。
-- 字幕是自动识别的，有错字、断句错误和大量口头禅。请结合上下文和视频简介纠正明显的识别错误（尤其是人名、公司名、产品名），删去口头禅、重复和寒暄，但不改变原意。
-- 字幕没有标注说话人。请根据视频简介和对话内容判断每段话是谁说的：提问、引导话题的通常是主持人，展开回答的通常是嘉宾。说话人用简介里出现的真实名字（如英文名就用名字而非姓氏），全文保持一致；实在无法判断时用「主持人」「嘉宾」。不要把问题和回答归错人。
+- 字幕是自动识别的，有错字、断句错误和大量口头禅。请结合上下文和视频简介纠正明显的识别错误（尤其是人名、公司名、产品名和术语，如把「SAS」改回「SaaS」），删去口头禅、重复和寒暄，但不改变原意。
+- 用地道的中文表达。人名、公司名、产品名和通用缩写（如 OpenAI、GPU、SaaS）保留原文，其他英文词句一律译成中文，不要中英夹杂；不好译的说法，在中文后用括号注明原文。
+- 字幕没有标注说话人。请根据视频简介、开场介绍和对话中的称呼（如「John, to your point」说明刚才提问的是 John）判断每段话是谁说的：提问、引导话题的通常是主持人，展开回答的通常是嘉宾。提问的人可能不止一位，要分别标出。简介或对话里出现过名字的人，一律用名字标注，英文名只写名（如「Marc」「Jen」，不写全名），全文保持一致；只有完全找不到名字时，才用「主持人」「嘉宾」。不要把问题和回答归错人。
 
 ## 输出格式（严格遵守，页面按这个格式解析渲染）
-- 第一行是标题：\`# 标题\`。标题概括这期视频的主题并有吸引力，例如「对话安德森：AI革命的万亿美金之问」。
+- 第一行是标题：\`# 标题\`。标题提炼这期对话最核心的看点，要有吸引力，不要直译视频的原标题，例如「对话安德森：AI革命的万亿美金之问」。
 - 标题后写一段导语，以 \`> \` 开头，一到两句话交代这是谁和谁的对话、谈了什么。
-- 正文按章节组织，每章一个二级标题：\`## 主题：副标题 [起始时间]\`，例如 \`## 智能经济：收入爆发与成本塌陷 [9:11]\`。起始时间是这一章内容在字幕中开始的时间戳，原样照抄字幕里的格式。章节按视频时间顺序排列，每章是一个完整的主题；一般 5 到 9 章，篇幅很短时可以更少。
-- 章内用三级标题 \`### 小标题\` 分出具体的问题或话题。
+- 正文按章节组织，每章一个二级标题：\`## 主题：副标题 [起始时间]\`，例如 \`## 智能经济：收入爆发与成本塌陷 [9:11]\`。起始时间是这一章内容在字幕中开始的时间戳，原样照抄字幕里的格式。章节按视频时间顺序排列，每章是一个完整的主题；章数见下面的篇幅要求，没有要求时一般 5 到 9 章。
+- 章内用三级标题 \`### 小标题\` 分出具体的问题或话题，一章通常 2 到 4 个小节。
 - 对话段落写成 \`**说话人**：内容\`。同一个人连续说多段时，后面的段落直接写内容，不再重复说话人。
 - 可以使用 \`- \` 或 \`1. \` 列表和 \`**加粗**\`。不要使用表格、代码块、链接、图片、HTML 或 emoji，不要用代码块包裹全文，也不要在文章前后输出任何说明。`;
 
@@ -19,7 +20,7 @@ const UNTIMED_NOTE = '\n- 这份字幕没有时间戳，章节标题后面不要
 
 const TASK_GUIDE: Record<GenerationSpec['taskType'], string> = {
   dialogue:
-    '保留原来的问答结构和说话人，把口语整理成流畅的书面语。每个 `###` 小节对应一个问题或话题，先写提问，再写回答；回答保留核心论点、论据、例子和数字，可以分成几段。覆盖视频里所有实质性的讨论。',
+    '这是对话实录，不是摘要：按时间顺序保留每一轮问答，提问写成提问者的原话，回答完整保留说话人的论证链条（观点、理由、例子、类比、数字和故事），只删口头禅、重复和寒暄，把口语整理成流畅的书面语。追问也是独立的一轮。每个 `###` 小节对应一个问题或话题，先写提问，再写回答；一个回答很长、谈到几个话题时，在话题转换处另起一个小节。',
   article:
     '不用对话体，以编辑的视角把对话内容改写成连贯的叙述性文章，每章用若干 `###` 小节组织论点；引用关键原话时用「」并注明是谁说的。',
   summary:
@@ -28,10 +29,36 @@ const TASK_GUIDE: Record<GenerationSpec['taskType'], string> = {
     '每章分成「核心概念」「关键论点」「启发」三个 `###` 小节：解释出现的重要概念和术语，用列表整理关键论点，写出能从字幕直接得出的结论或建议。适合学习复习。',
 };
 
-export function articleSystemPrompt(spec: GenerationSpec, timed: boolean): string {
+/**
+ * Default length in Chinese characters per minute of video. Without a number the model writes a summary
+ * of any video in about 4,000 characters; the demo's dialogue runs at about 270 per minute.
+ */
+const CHARS_PER_MINUTE: Record<GenerationSpec['taskType'], number> = { dialogue: 270, article: 150, notes: 100, summary: 30 };
+/** About 19k output tokens at 1.6 characters per token, well inside the output limit. */
+const MAX_TARGET_CHARS = 30_000;
+/** The demo has one chapter per nine minutes. The model holds a per-chapter length far better than a total. */
+const MINUTES_PER_CHAPTER = 9;
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+const round100 = (value: number) => Math.round(value / 100) * 100;
+
+export function lengthPlan(taskType: GenerationSpec['taskType'], minutes: number): { chars: number; chapters: number; perChapter: number } {
+  const chars = clamp(round100(minutes * CHARS_PER_MINUTE[taskType]), 300, MAX_TARGET_CHARS);
+  const chapters = clamp(Math.round(minutes / MINUTES_PER_CHAPTER), 2, 10);
+  return { chars, chapters, perChapter: round100(chars / chapters) };
+}
+
+function lengthRequirement(taskType: GenerationSpec['taskType'], minutes: number): string {
+  const { chars, chapters, perChapter } = lengthPlan(taskType, minutes);
+  return `\n- 篇幅：视频约 ${Math.round(minutes)} 分钟，分 ${chapters} 章左右，每章约 ${perChapter} 字，全文约 ${chars} 字。约束条件对篇幅另有要求时，以约束条件为准：此时章数和字数都按约束来，字数上限是硬性的，宁短勿超。`;
+}
+
+/** `minutes` is the video's duration when known; pasted plain text has none. */
+export function articleSystemPrompt(spec: GenerationSpec, timed: boolean, minutes?: number): string {
   const constraints = spec.constraints.length
     ? spec.constraints.map((constraint, i) => `  ${i + 1}. ${constraint}`).join('\n')
     : '  无';
+  const length = minutes ? lengthRequirement(spec.taskType, minutes) : '';
   return `${SYSTEM}${timed ? '' : UNTIMED_NOTE}
 
 ## 本次的生成要求
@@ -40,7 +67,7 @@ export function articleSystemPrompt(spec: GenerationSpec, timed: boolean): strin
 - 输出风格：${spec.style || '忠实、流畅、专业的中文书面语'}
 - 目标受众：${spec.audience || '对这个话题感兴趣的中文读者'}
 - 约束条件：
-${constraints}`;
+${constraints}${length}`;
 }
 
 export const ARTICLE_INSTRUCTION = '\n\n请按系统指令中的格式和要求，把这期视频整理成一篇中文文章。';

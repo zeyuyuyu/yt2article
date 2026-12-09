@@ -84,7 +84,7 @@ export class ArticleSession extends DurableObject<Env> {
 
       let pending = this.summaries.get(index);
       if (!pending) {
-        pending = summarizeChapter(Gemini.fromEnv(this.env), context, chapters, chapter)
+        pending = summarizeChapter(Gemini.fromEnv(this.env, 'light'), context, chapters, chapter)
           .then(async (summary) => {
             await this.ctx.storage.put(`summary:${index}`, summary);
             return summary;
@@ -140,11 +140,10 @@ export class ArticleSession extends DurableObject<Env> {
       const { video } = transcript;
       await emit({ type: 'meta', id: input.id, video, source, segments: transcript.segments.length, timed: transcript.timed, truncated });
 
-      const gemini = Gemini.fromEnv(this.env);
       let spec = DEFAULT_SPEC;
       if (input.requirement) {
         await emit({ type: 'status', stage: 'spec', message: '正在理解生成要求…' });
-        spec = await parseRequirement(gemini, input.requirement, abort.signal);
+        spec = await parseRequirement(Gemini.fromEnv(this.env, 'light'), input.requirement, abort.signal);
       }
       await emit({ type: 'spec', spec });
 
@@ -155,8 +154,10 @@ export class ArticleSession extends DurableObject<Env> {
 
       await emit({ type: 'status', stage: 'writing', message: '正在撰写文章…' });
       let scanned = 0;
-      const call = { system: articleSystemPrompt(spec, transcript.timed), prompt: context + ARTICLE_INSTRUCTION, maxOutputTokens: MAX_OUTPUT_TOKENS, signal: abort.signal };
-      const { model, finishReason } = await gemini.stream(call, async (delta) => {
+      const seconds = video.lengthSeconds ?? (transcript.timed ? transcript.segments.at(-1)?.start : undefined);
+      const system = articleSystemPrompt(spec, transcript.timed, seconds && seconds / 60);
+      const call = { system, prompt: context + ARTICLE_INSTRUCTION, maxOutputTokens: MAX_OUTPUT_TOKENS, signal: abort.signal };
+      const { model, finishReason } = await Gemini.fromEnv(this.env).stream(call, async (delta) => {
         article += delta;
         // A complete chapter heading means the chapter before it is final. Save before forwarding the
         // heading: by the time the browser enables that chapter's 5W1H button, the server has its text.

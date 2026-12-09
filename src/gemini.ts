@@ -34,9 +34,15 @@ export class Gemini {
     private readonly baseUrl = DEFAULT_BASE_URL,
   ) {}
 
-  /** `GEMINI_BASE_URL` can point at a gateway such as Cloudflare AI Gateway (or a local stub in development). */
-  static fromEnv(env: Env): Gemini {
-    const models = env.GEMINI_MODELS.split(',').map((model) => model.trim()).filter(Boolean);
+  /**
+   * `GEMINI_MODELS` writes articles. `GEMINI_LIGHT_MODELS` serves the short structured calls (requirement
+   * parsing, 5W1H): on the free tier, Flash models allow 20 requests a day and Flash-Lite 500, so a page
+   * of 5W1H clicks must not spend the article model's quota.
+   * `GEMINI_BASE_URL` can point at a gateway such as Cloudflare AI Gateway (or a local stub in development).
+   */
+  static fromEnv(env: Env, role: 'article' | 'light' = 'article'): Gemini {
+    const list = role === 'article' ? env.GEMINI_MODELS : env.GEMINI_LIGHT_MODELS;
+    const models = list.split(',').map((model) => model.trim()).filter(Boolean);
     return new Gemini(env.GEMINI_API_KEY, models, env.GEMINI_BASE_URL || DEFAULT_BASE_URL);
   }
 
