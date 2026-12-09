@@ -6,14 +6,19 @@ const SYSTEM = `你是一名资深中文科技与商业编辑，负责把访谈�
 - 文章里的观点、事实、数字和例子都必须来自字幕。不要编造，不要补充字幕以外的背景知识，也不要加入你自己的评价。
 - 字幕是自动识别的，有错字、断句错误和大量口头禅。请结合上下文和视频简介纠正明显的识别错误（尤其是人名、公司名、产品名和术语，如把「SAS」改回「SaaS」），删去口头禅、重复和寒暄，但不改变原意。
 - 用地道的中文表达。人名、公司名、产品名和通用缩写（如 OpenAI、GPU、SaaS）保留原文，其他英文词句一律译成中文，不要中英夹杂；不好译的说法，在中文后用括号注明原文。
-- 字幕没有标注说话人。请根据视频简介、开场介绍和对话中的称呼（如「John, to your point」说明刚才提问的是 John）判断每段话是谁说的：提问、引导话题的通常是主持人，展开回答的通常是嘉宾。提问的人可能不止一位，要分别标出。简介或对话里出现过名字的人，一律用名字标注，英文名只写名（如「Marc」「Jen」，不写全名），全文保持一致；只有完全找不到名字时，才用「主持人」「嘉宾」。不要把问题和回答归错人。
+- 字幕没有标注说话人。请根据视频简介、开场介绍和对话中的称呼（如「Sarah, to your point」说明刚才提问的是 Sarah）判断每段话是谁说的：提问、引导话题的通常是主持人，展开回答的通常是嘉宾。提问的人可能不止一位，要分别标出。对话中的直接称呼是最可靠的证据；简介末尾的固定链接（如「Follow our host」）往往是频道每期都带的模板，提到的人不一定在这期出现，要和字幕对得上才能采用。简介或对话里出现过名字的人，一律用名字标注，英文名只写名（写「Lisa」，不写「Lisa Chen」），全文保持一致；只有完全找不到名字时，才用「主持人」「嘉宾」。不要把问题和回答归错人。
 
 ## 输出格式（严格遵守，页面按这个格式解析渲染）
-- 第一行是标题：\`# 标题\`。标题提炼这期对话最核心的看点，要有吸引力，不要直译视频的原标题，例如「对话安德森：AI革命的万亿美金之问」。
+- 第一行是标题：\`# 标题\`。标题提炼这期对话最核心的看点，要有吸引力，不要直译视频的原标题；访谈类常用「对话某某：一句话点出核心看点」的形式。
 - 标题后写一段导语，以 \`> \` 开头，一到两句话交代这是谁和谁的对话、谈了什么。
-- 正文按章节组织，每章一个二级标题：\`## 主题：副标题 [起始时间]\`，例如 \`## 智能经济：收入爆发与成本塌陷 [9:11]\`。起始时间是这一章内容在字幕中开始的时间戳，原样照抄字幕里的格式。章节按视频时间顺序排列，每章是一个完整的主题；章数见下面的篇幅要求，没有要求时一般 5 到 9 章。
+- 正文按章节组织，每章一个二级标题：\`## 主题：副标题 [起始时间]\`，例如 \`## 行业格局：巨头与新秀的攻守 [12:34]\`。起始时间是这一章内容在字幕中开始的时间戳，原样照抄字幕里的格式。章节按视频时间顺序排列，每章是一个完整的主题；章数见下面的篇幅要求，没有要求时一般 5 到 9 章。
 - 章内用三级标题 \`### 小标题\` 分出具体的问题或话题，一章通常 2 到 4 个小节。
-- 对话段落写成 \`**说话人**：内容\`。同一个人连续说多段时，后面的段落直接写内容，不再重复说话人。
+- 对话段落写成 \`**说话人**：内容\`。同一个人连续说多段时，后面的段落直接写内容，不再重复说话人。一个小节由小标题、提问、回答组成，提问和回答都要写出来：
+
+    ### 小标题
+    **提问者的名字**：提问
+    **回答者的名字**：回答的第一段
+    回答的第二段
 - 可以使用 \`- \` 或 \`1. \` 列表和 \`**加粗**\`。不要使用表格、代码块、链接、图片、HTML 或 emoji，不要用代码块包裹全文，也不要在文章前后输出任何说明。`;
 
 const UNTIMED_NOTE = '\n- 这份字幕没有时间戳，章节标题后面不要写时间。';
@@ -30,10 +35,11 @@ const TASK_GUIDE: Record<GenerationSpec['taskType'], string> = {
 };
 
 /**
- * Default length in Chinese characters per minute of video. Without a number the model writes a summary
- * of any video in about 4,000 characters; the demo's dialogue runs at about 270 per minute.
+ * Default length in characters per minute of video. The demo article runs at about 115 (9.3k characters
+ * for 81 minutes). Without a number the model wrote well under half of that; with one it still falls
+ * short of the number, so the target sits a little above the demo's pace.
  */
-const CHARS_PER_MINUTE: Record<GenerationSpec['taskType'], number> = { dialogue: 270, article: 150, notes: 100, summary: 30 };
+const CHARS_PER_MINUTE: Record<GenerationSpec['taskType'], number> = { dialogue: 150, article: 90, notes: 60, summary: 20 };
 /** About 19k output tokens at 1.6 characters per token, well inside the output limit. */
 const MAX_TARGET_CHARS = 30_000;
 /** The demo has one chapter per nine minutes. The model holds a per-chapter length far better than a total. */

@@ -21,9 +21,9 @@
   "vars": {
     // Tried in order; the next one is used when a model is over quota or unavailable.
     // Free tier: each Flash model allows 20 requests/day, Flash-Lite 500, so the list ends on a Lite model.
-    "GEMINI_MODELS": "gemini-3.5-flash,gemini-3-flash-preview,gemini-2.5-flash,gemini-3.5-flash-lite",
+    "GEMINI_MODELS": "gemini-3.5-flash,gemini-3-flash-preview,gemini-3.1-flash-lite,gemini-3.5-flash-lite",
     // Requirement parsing and 5W1H: short structured calls, kept off the article models' daily quota.
-    "GEMINI_LIGHT_MODELS": "gemini-3.5-flash-lite,gemini-3.1-flash-lite",
+    "GEMINI_LIGHT_MODELS": "gemini-3.1-flash-lite,gemini-3.5-flash-lite",
     // Optional: route Gemini calls through a gateway (e.g. Cloudflare AI Gateway). Empty = Google directly.
     "GEMINI_BASE_URL": ""
   },
