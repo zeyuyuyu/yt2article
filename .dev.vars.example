@@ -1,3 +1,4 @@
 GEMINI_API_KEY=your-ai-studio-key
-# Optional: HTTP proxy used when YouTube blocks the Worker's IP (e.g. a webshare.io proxy)
-# YT_PROXY_URL=http://user:pass@p.webshare.io:80
+# Optional: HTTP proxies (comma-separated, tried in order) for when YouTube blocks direct requests.
+# Works under `wrangler dev`; on Cloudflare's edge startTls() cannot tunnel through them (see README).
+# YT_PROXY_URL=http://user:pass@host:port,http://user-rotate:pass@p.webshare.io:80

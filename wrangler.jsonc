@@ -27,6 +27,6 @@
     // Optional: route Gemini calls through a gateway (e.g. Cloudflare AI Gateway). Empty = Google directly.
     "GEMINI_BASE_URL": ""
   },
-  // Secrets (wrangler secret put): GEMINI_API_KEY, and optionally YT_PROXY_URL=http://user:pass@host:port
+  // Secrets (wrangler secret put): GEMINI_API_KEY; optional YT_PROXY_URL (comma-separated proxies, see README)
   "observability": { "enabled": true }
 }
