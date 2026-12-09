@@ -1,7 +1,7 @@
 import { AppError } from '../errors';
 import type { Segment, Transcript } from './transcript';
 
-/** The subset of `fetch` the YouTube client needs, so the proxy tunnel can stand in for it. */
+/** The subset of `fetch` the YouTube client needs, so a proxy can stand in for it. */
 export type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 
 /** YouTube refused the request as bot traffic; worth retrying on another route. */
@@ -40,7 +40,7 @@ interface PlayerResponse {
   };
 }
 
-/** A way out to YouTube: the Worker's own `fetch`, or a proxy tunnel. `name` goes into the logs. */
+/** A way out to YouTube: the Worker's own `fetch`, or an HTTP proxy. `name` goes into the logs. */
 export interface Route {
   name: string;
   fetch: Fetcher;

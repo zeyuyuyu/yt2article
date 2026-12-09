@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchYouTubeTranscript, parseTimedText, pickTrack, type Route } from '../src/youtube/innertube';
-import { dechunk } from '../src/youtube/proxy';
+import { connect } from 'cloudflare:sockets';
+import { dechunk, proxyFetcher } from '../src/youtube/proxy';
 import { parsePastedTranscript, transcriptToPrompt, type Transcript } from '../src/youtube/transcript';
 import { parseVideoId } from '../src/youtube/url';
+
+vi.mock('cloudflare:sockets', () => ({ connect: vi.fn() }));
 
 describe('parseVideoId', () => {
   const id = 'xRh2sVcNXQ8';
@@ -133,6 +136,53 @@ describe('dechunk', () => {
   });
 });
 
+describe('proxyFetcher', () => {
+  /** A socket that records what is written and answers with `reply`, the way a proxy closes after one response. */
+  function fakeSocket(reply: string) {
+    const written: string[] = [];
+    const socket = {
+      writable: new WritableStream<Uint8Array>({ write: (chunk) => void written.push(new TextDecoder().decode(chunk)) }),
+      readable: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(reply));
+          controller.close();
+        },
+      }),
+      close: async () => {},
+    };
+    vi.mocked(connect).mockReturnValue(socket as never);
+    return written;
+  }
+
+  it('sends the request in absolute form so the proxy makes the TLS connection', async () => {
+    const written = fakeSocket('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/xml\r\n\r\n5\r\nhello\r\n0\r\n\r\n');
+    const fetch = proxyFetcher('http://user:p%40ss@203.0.113.7:6000');
+    const response = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    expect(connect).toHaveBeenCalledWith({ hostname: '203.0.113.7', port: 6000 });
+    expect(written.join('')).toBe(
+      [
+        'POST https://www.youtube.com/youtubei/v1/player?prettyPrint=false HTTP/1.1',
+        'Host: www.youtube.com',
+        'content-type: application/json',
+        'Accept: */*',
+        'Content-Length: 2',
+        `Proxy-Authorization: Basic ${btoa('user:p@ss')}`,
+        'Connection: close',
+        '',
+        '{}',
+      ].join('\r\n'),
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('text/xml');
+    expect(await response.text()).toBe('hello');
+  });
+
+  it("treats the proxy's own failure as a broken route", async () => {
+    fakeSocket('HTTP/1.1 407 Proxy Authentication Required\r\n\r\n');
+    await expect(proxyFetcher('http://user:wrong@203.0.113.7:6000')('https://www.youtube.com/')).rejects.toThrow('proxy answered HTTP 407');
+  });
+});
+
 describe('fetchYouTubeTranscript routes', () => {
   const player = {
     playabilityStatus: { status: 'OK' },
@@ -161,7 +211,7 @@ describe('fetchYouTubeTranscript routes', () => {
   });
 
   it('moves on when a route itself fails', async () => {
-    const broken = route('proxy 1', () => Promise.reject(new Error('malformed HTTP response from proxy tunnel (0 bytes)')));
+    const broken = route('proxy 1', () => Promise.reject(new Error('proxy answered HTTP 502')));
     const working = route('proxy 2', (isPlayer) => (isPlayer ? Response.json(player) : new Response(captions)));
     expect((await fetchYouTubeTranscript('abc', [broken, working])).video.title).toBe('Talk');
   });

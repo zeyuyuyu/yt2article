@@ -26,16 +26,16 @@ GET  /api/articles/:id（永久链接）─────────────�
 
 1. **内置字幕**：示例视频的字幕随代码打包，任何时候都能演示。
 2. **KV 缓存**：获取过的字幕缓存 7 天。
-3. **YouTube 实时获取**：网页播放器下载字幕需要浏览器生成的 PO Token，所以改用 InnerTube `player` 接口（Android 客户端）拿字幕轨道，再下载 timedtext XML。选轨顺序是原声语言的人工字幕、原声语言的自动字幕；原声语言取默认音轨的语言，因为带 AI 配音的视频每种配音都有一条自动字幕，只看第一条会给英文访谈选上阿拉伯语。
+3. **YouTube 实时获取**（先直连，被拦时经代理，见下）：网页播放器下载字幕需要浏览器生成的 PO Token，所以改用 InnerTube `player` 接口（Android 客户端）拿字幕轨道，再下载 timedtext XML。选轨顺序是原声语言的人工字幕、原声语言的自动字幕；原声语言取默认音轨的语言，因为带 AI 配音的视频每种配音都有一条自动字幕，只看第一条会给英文访谈选上阿拉伯语。
 4. **手动粘贴**：以上都失败时，页面提示粘贴字幕（SRT / VTT / YouTube 文字稿 / 纯文本），标题和频道用 oEmbed 补齐。
 
 送给模型前，字幕合并成约 45 秒一段并带 `[m:ss]`（模型据此标注章节时间），连同标题、频道、时长和简介（判断说话人的主要线索）组成上下文。
 
 **验证码与代理**（题目建议用 TCP Socket + webshare）：
 
-- 已实现：`proxy.ts` 用 `cloudflare:sockets` 建立 `CONNECT` 隧道，再用 `startTls()` 握手。player 和字幕下载这两个请求各自先直连，被拦截（人机验证 / 429）或出口出错时再换下一个出口。实测经代理时 player 能过、字幕下载被限流，而字幕链接不绑定 IP，所以按请求而不是按整次回退。
-- 但线上用不了：Cloudflare 线上的 `startTls()` 不认 `expectedServerHostname`，只和 `connect()` 时的主机（也就是代理）握手。对照实验：在线上按域名连 Google 的 443 端口握手正常；按 IP 连接再指定域名，0 字节断开。本地 `wrangler dev` 里隧道可用。另外，webshare 免费的 10 个 IP 有 9 个过不了 YouTube 的人机验证。
-- 所以线上不配代理，靠直连、缓存、内置字幕和手动粘贴。Cloudflare 出口直连时好时坏，实测有一段时间 6/6 被拦，另一段时间 5/6 成功。
+- `proxy.ts` 用 `cloudflare:sockets` 连到代理，按绝对 URL 发请求（`POST https://www.youtube.com/youtubei/v1/player HTTP/1.1`），由代理去和 YouTube 建立 TLS。最初写的是标准的 `CONNECT` 隧道 + `startTls()`，本地 `wrangler dev` 可用，部署后却 0 字节断开。原因是 Cloudflare 线上的 `startTls()` 不认 `expectedServerHostname`，只按 `connect()` 的地址（也就是代理）握手。对照实验：线上按域名连 Google 的 443 端口握手正常，按 IP 连接再指定域名就断开。改用绝对 URL 后，代理到 YouTube 仍是 HTTPS；Worker 到代理这一段是明文，只传公开的视频数据和代理密码，而代理密码在 `CONNECT` 方式下本来也是明文。
+- player 和字幕下载两个请求各自按「直连 → 代理 1 → 代理 2 …」尝试，遇到人机验证、429 或代理自身故障就换下一个；视频不存在、没有字幕这类确定的回答不再重试。之所以按请求回退而不是整次回退，是因为字幕链接不绑定 IP。线上实测：前三个代理被要求验证（各约 150 ms），第四个拿到 player；字幕下载在第一个代理遇到 429，第二个成功，共 1.8 秒。
+- webshare 免费的 10 个 IP 里约 3 个能通过 YouTube 的人机验证；Cloudflare 出口直连时好时坏。直连和全部代理都不行时，页面提示粘贴字幕。
 
 ## 2. 如何调用 Gemini 并实现流式输出
 
@@ -73,10 +73,10 @@ GET  /api/articles/:id（永久链接）─────────────�
 
 ```bash
 npm install
-cp .dev.vars.example .dev.vars        # 填入 GEMINI_API_KEY（https://aistudio.google.com/apikey）
+cp .dev.vars.example .dev.vars        # 填入 GEMINI_API_KEY（https://aistudio.google.com/apikey），可选 YT_PROXY_URL
 npm run dev                           # http://localhost:8787
 npm test && npm run typecheck
-npx wrangler secret put GEMINI_API_KEY && npm run deploy
+npx wrangler secret put GEMINI_API_KEY && npx wrangler secret put YT_PROXY_URL && npm run deploy
 ```
 
 ## 目录
@@ -86,7 +86,7 @@ src/worker.ts      HTTP 入口：路由、校验、限流
 src/session.ts     Durable Object：生成、逐章落盘、5W1H、快照
 src/gemini.ts      Gemini REST 客户端：SSE、结构化 JSON、模型回退
 src/article/       prompt：写作、要求解析、5W1H
-src/youtube/       链接解析、字幕获取、代理隧道、内置字幕
+src/youtube/       链接解析、字幕获取、代理、内置字幕
 src/shared/        前后端共用：文章格式解析器、SSE、类型
 web/               前端：页面控制、增量渲染、API 客户端
 test/              vitest 单元测试
