@@ -60,7 +60,7 @@ GET  /api/articles/:id（永久链接）─────────────�
 
 - 文章格式约定为 `## 章节标题 [起始时间]`，前后端用同一个解析器切章节，同一个序号在两端指向同一段内容。
 - 每篇文章一个 Durable Object，生成开始时保存视频信息、整期字幕和解析后的要求。每当下一章标题完整出现，先把文章落盘再转发给浏览器，所以按钮可点时服务端一定已有该章全文，生成过程中就能查看前面章节的总结。
-- `POST /api/articles/:id/chapters/:n/5w1h` 没有请求体。服务端把「整期字幕（全局背景）+ 文章目录 + 本章内容」交给 Gemini，用 `responseSchema` 约束返回 `{who, what, when, where, why, how}`，前端固定六行渲染。结果缓存在 Durable Object 里，同一章的并发请求只调用一次。
+- `POST /api/articles/:id/chapters/:n/5w1h` 没有请求体。服务端把「整期字幕（全局背景）+ 文章目录 + 本章内容」交给 Gemini，用 `responseSchema` 约束返回 `{who, what, when, where, why, how}`，前端固定六行渲染。who 从本章正文的说话人里选，与正文称呼一致；本章没直接说到的 when / where 结合整期背景来写。结果缓存在 Durable Object 里，同一章的并发请求只调用一次；缓存键带提示词版本，改了提示词旧结果就不再使用。
 
 ## 5. 主要工程取舍和亮点
 
