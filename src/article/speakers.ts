@@ -67,5 +67,5 @@ export function castLine(speakers: Speaker[]): string {
   const names = speakers
     .map(({ label, role, fullName }) => `${label}（${role}${fullName !== label ? `，${fullName}` : ''}）`)
     .join('、');
-  return `本期发言的人已经根据简介和字幕确定：${names}。对话段落的说话人一律用这里的称呼，从头到尾保持一致，不要改叫「主持人」「提问者」等别的称呼；导语里可以写全名。字幕里出现名单之外的人发言时，再按上面的规则判断。`;
+  return `本期发言的人已经根据简介和字幕确定：${names}。文中提到他们时（包括对话段落的说话人标注）一律用这里的称呼，从头到尾保持一致，不要改叫「主持人」「提问者」等别的称呼；导语里可以写全名。这份名单只规定称呼，不改变任务类型要求的文体。字幕里出现名单之外的人发言时，再按上面的规则判断。`;
 }
