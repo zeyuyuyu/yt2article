@@ -2,7 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { videoContext } from './article/context';
 import { DEFAULT_SPEC, parseRequirement } from './article/requirements';
 import { identifySpeakers } from './article/speakers';
-import { summarizeChapter } from './article/summary';
+import { SUMMARY_VERSION, summarizeChapter } from './article/summary';
 import { articleInstruction, articleSystemPrompt } from './article/writer';
 import { AppError, attempt, toAppError, type Result } from './errors';
 import { Gemini } from './gemini';
@@ -36,6 +36,7 @@ interface State {
 /** Articles and their saved context are deleted after this long. */
 const RETENTION_MS = 30 * 24 * 3600 * 1000;
 const MAX_OUTPUT_TOKENS = 32_768;
+const SUMMARY_KEY = `summary:v${SUMMARY_VERSION}:`;
 /** Shown in place of the parsed requirement when parsing failed, so the user knows it was not applied. */
 const UNPARSED_SPEC: GenerationSpec = { ...DEFAULT_SPEC, ignored: ['Gemini 暂时繁忙，没能解析生成要求，本文按默认方式生成'] };
 
@@ -64,8 +65,8 @@ export class ArticleSession extends DurableObject<Env> {
     return attempt(async () => {
       const { meta, article, state } = await this.load();
       const summaries: Record<number, FiveW1H> = {};
-      for (const [key, summary] of await this.ctx.storage.list<FiveW1H>({ prefix: 'summary:' })) {
-        summaries[Number(key.slice('summary:'.length))] = summary;
+      for (const [key, summary] of await this.ctx.storage.list<FiveW1H>({ prefix: SUMMARY_KEY })) {
+        summaries[Number(key.slice(SUMMARY_KEY.length))] = summary;
       }
       return { ...meta, markdown: article, status: state.status, error: state.error, model: state.model, summaries };
     });
@@ -73,7 +74,7 @@ export class ArticleSession extends DurableObject<Env> {
 
   async summarize(index: number): Promise<Result<FiveW1H>> {
     return attempt(async () => {
-      const cached = await this.ctx.storage.get<FiveW1H>(`summary:${index}`);
+      const cached = await this.ctx.storage.get<FiveW1H>(`${SUMMARY_KEY}${index}`);
       if (cached) return cached;
 
       const { article, state, context } = await this.load();
@@ -89,7 +90,7 @@ export class ArticleSession extends DurableObject<Env> {
       if (!pending) {
         pending = summarizeChapter(Gemini.fromEnv(this.env, 'light'), context, chapters, chapter)
           .then(async (summary) => {
-            await this.ctx.storage.put(`summary:${index}`, summary);
+            await this.ctx.storage.put(`${SUMMARY_KEY}${index}`, summary);
             return summary;
           })
           .finally(() => this.summaries.delete(index));
