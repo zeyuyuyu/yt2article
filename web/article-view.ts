@@ -2,6 +2,9 @@ import { formatTime, parseLine, type Block } from '../src/shared/markdown';
 import { FIVE_W_ONE_H, type FiveW1H } from '../src/shared/types';
 import { h, inline } from './dom';
 
+/** The start of a line whose Markdown marker has arrived but not the text it marks. */
+const UNFINISHED_MARKER = /^\s*(#{1,6}|[-*•]|\d{1,3}[.、)]|\*\*[^*\n]*)\s*$/;
+
 export interface ArticleHooks {
   summarize(index: number): Promise<FiveW1H>;
   seek(seconds: number): void;
@@ -119,7 +122,8 @@ export class ArticleView {
   /** Draws the unfinished last line in the shape it is going to have, with a blinking caret. */
   private drawLive(): void {
     const block = parseLine(this.pending);
-    if (block.kind === 'blank') {
+    // A bare marker (`###`, `-`, `**Jen`) is still taking shape: show nothing rather than the raw symbols.
+    if (block.kind === 'blank' || UNFINISHED_MARKER.test(this.pending)) {
       this.live = undefined;
       return;
     }

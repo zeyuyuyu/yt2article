@@ -1,4 +1,4 @@
-import { formatTime } from '../src/shared/markdown';
+import { articleTitle, formatTime } from '../src/shared/markdown';
 import { TASK_TYPES, type ArticleStatus, type GenerationSpec, type StreamEvent, type TranscriptSource, type VideoMeta } from '../src/shared/types';
 import { parseVideoId } from '../src/youtube/url';
 import { ApiError, generate, getArticle, getSummary, type GenerateRequest } from './api';
@@ -46,9 +46,11 @@ let session: Session | undefined;
 ui.form.addEventListener('submit', (event) => {
   event.preventDefault();
   const url = ui.url.value.trim();
-  if (!parseVideoId(url)) return showFormError('请输入有效的 YouTube 视频链接，例如 https://www.youtube.com/watch?v=xRh2sVcNXQ8');
+  if (!parseVideoId(url)) return showFormError('请输入有效的 YouTube 视频链接（例如 https://www.youtube.com/watch?v=xRh2sVcNXQ8）。');
   showFormError();
-  void start({ url, requirement: ui.requirement.value.trim() || undefined, transcript: ui.transcript.value.trim() || undefined });
+  // A pasted transcript counts only while its panel is open, so text left from another video is never sent.
+  const transcript = ui.paste.open ? ui.transcript.value.trim() : '';
+  void start({ url, requirement: ui.requirement.value.trim() || undefined, transcript: transcript || undefined });
 });
 
 ui.form.addEventListener('keydown', (event) => {
@@ -124,8 +126,8 @@ function handle(event: StreamEvent, current: Session, request: GenerateRequest, 
       return false;
     case 'meta':
       current.id = event.id;
-      history.replaceState(null, '', `/a/${event.id}`);
-      renderVideo(event.video, event.source);
+      history.pushState(null, '', `/a/${event.id}`);
+      renderVideo(event.video, event.source, event.truncated);
       return false;
     case 'spec':
       renderSpec(event.spec);
@@ -199,13 +201,33 @@ async function openSaved(id: string): Promise<void> {
     renderVideo(article.video, article.source);
     renderSpec(article.spec);
     session.view.append(article.markdown);
-    session.view.finish(article.status === 'done');
+    // Still being written: leave the last line open; followSaved finishes it.
+    if (article.status !== 'streaming') session.view.finish(article.status === 'done');
     session.view.setSummaries(article.summaries);
     ui.actions.hidden = !article.markdown;
     setStatus(...savedStatus(article.status, article.error?.message, session.view));
+    if (article.status === 'streaming') followSaved(session, article.markdown);
   } catch (error) {
     showError(error as Error);
   }
+}
+
+/** A permalink opened while its article is still being written: follow the saved copy until it ends. */
+function followSaved(current: Session, shown: string): void {
+  window.setTimeout(async () => {
+    const article = await getArticle(current.id!).catch(() => undefined);
+    if (session !== current) return;
+    if (!article) return followSaved(current, shown);
+    current.view.append(article.markdown.slice(shown.length));
+    if (article.status === 'streaming') {
+      setStatus(...savedStatus('streaming', undefined, current.view));
+      return followSaved(current, article.markdown);
+    }
+    current.view.finish(article.status === 'done');
+    current.view.setSummaries(article.summaries);
+    ui.actions.hidden = !article.markdown;
+    setStatus(...savedStatus(article.status, article.error?.message, current.view));
+  }, 3000);
 }
 
 function savedStatus(status: ArticleStatus, error: string | undefined, view: ArticleView): [StatusKind, string] {
@@ -213,9 +235,9 @@ function savedStatus(status: ArticleStatus, error: string | undefined, view: Art
     case 'done':
       return ['done', summaryLine(view)];
     case 'streaming':
-      return ['working', '这篇文章还在生成中，刷新页面可查看最新进度。'];
+      return ['working', `正在生成 · ${summaryLine(view)} · 页面会自动更新`];
     case 'stopped':
-      return ['stopped', `生成时被手动停止 · ${summaryLine(view)}`];
+      return ['stopped', `生成中途停止了 · ${summaryLine(view)}`];
     case 'failed':
       return ['error', `生成没有完成：${error ?? '未知错误'}`];
   }
@@ -237,6 +259,7 @@ function showError(error: Error, request?: GenerateRequest): void {
   const actions: HTMLElement[] = [];
   if (TRANSCRIPT_ERRORS.has(code)) actions.push(button('粘贴字幕后重试', () => showComposer({ paste: true })));
   else if (request) actions.push(button('重试', () => void start(request)));
+  else actions.push(button('新建一篇', () => showComposer()));
   setStatus('error', error.message || '出错了，请重试。', ...actions);
 }
 
@@ -253,7 +276,7 @@ function showReader(): void {
   window.scrollTo({ top: 0 });
 }
 
-function renderVideo(video: VideoMeta, source?: TranscriptSource): void {
+function renderVideo(video: VideoMeta, source?: TranscriptSource, truncated = false): void {
   const watchUrl = `https://www.youtube.com/watch?v=${video.videoId}`;
   const thumb = h('button', { type: 'button', class: 'thumb', title: '播放视频', 'aria-label': '播放视频' }, h('img', { src: `https://i.ytimg.com/vi/${video.videoId}/mqdefault.jpg`, alt: '' }));
   thumb.addEventListener('click', () => playVideo(video.videoId, 0));
@@ -262,7 +285,9 @@ function renderVideo(video: VideoMeta, source?: TranscriptSource): void {
     thumb,
     h('div', { class: 'video-info' },
       h('a', { class: 'video-title', href: watchUrl, target: '_blank', rel: 'noopener' }, video.title),
-      h('div', { class: 'video-facts' }, facts, source && h('span', { class: `badge source-${source}` }, SOURCE_LABELS[source])),
+      h('div', { class: 'video-facts' }, facts,
+        source && h('span', { class: `badge source-${source}` }, SOURCE_LABELS[source]),
+        truncated && h('span', { class: 'badge' }, '字幕过长，只用了前面部分')),
     ),
   );
 }
@@ -270,16 +295,15 @@ function renderVideo(video: VideoMeta, source?: TranscriptSource): void {
 /** Shows how the requirement was understood, including what was set aside as out of scope. */
 function renderSpec(spec: GenerationSpec): void {
   const rows: [string, string][] = [];
-  if (spec.taskType !== 'dialogue' || spec.style || spec.audience || spec.constraints.length) {
-    rows.push(['任务类型', TASK_TYPES[spec.taskType]]);
-    if (spec.style) rows.push(['输出风格', spec.style]);
-    if (spec.audience) rows.push(['目标受众', spec.audience]);
-    spec.constraints.forEach((constraint) => rows.push(['约束条件', constraint]));
-  }
+  if (spec.taskType !== 'dialogue') rows.push(['任务类型', TASK_TYPES[spec.taskType]]);
+  if (spec.style) rows.push(['输出风格', spec.style]);
+  if (spec.audience) rows.push(['目标受众', spec.audience]);
+  spec.constraints.forEach((constraint) => rows.push(['约束条件', constraint]));
+  const applied = rows.length;
   spec.ignored.forEach((item) => rows.push(['未采纳', item]));
   ui.spec.hidden = !rows.length;
   ui.spec.replaceChildren(
-    h('div', { class: 'spec-title' }, '已按你的要求调整'),
+    h('div', { class: 'spec-title' }, applied ? '已按你的要求调整' : '生成要求未采纳'),
     ...rows.map(([label, value]) => h('span', { class: `chip${label === '未采纳' ? ' ignored' : ''}` }, h('b', {}, label), value)),
   );
 }
@@ -294,7 +318,6 @@ function playVideo(videoId: string, seconds: number): void {
       src: `https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1&rel=0&start=${Math.floor(seconds)}`,
       title: 'YouTube 视频',
       allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
-      allowfullscreen: true,
     }),
     close,
   );
@@ -306,15 +329,23 @@ function closePlayer(): void {
   ui.player.replaceChildren();
 }
 
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !ui.player.hidden) closePlayer();
+});
+
 // ——— Export ———
 
 ui.actions.addEventListener('click', async (event) => {
   const action = (event.target as HTMLElement).closest<HTMLButtonElement>('button')?.dataset.action;
   if (!action || !session) return;
   const { markdown } = session.view;
-  if (action === 'new') return showComposer();
+  if (action === 'new') {
+    ui.transcript.value = '';
+    ui.paste.open = false;
+    return showComposer();
+  }
   if (action === 'download') {
-    const title = /^#\s+(.+)$/m.exec(markdown)?.[1] ?? 'article';
+    const title = articleTitle(markdown) ?? 'article';
     const link = h('a', { href: URL.createObjectURL(new Blob([markdown], { type: 'text/markdown' })), download: `${title}.md` });
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);

@@ -28,6 +28,15 @@ describe('Gemini.stream', () => {
     expect(fetchMock.mock.calls[0][0]).toBe('https://generativelanguage.googleapis.com/v1beta/models/m1:streamGenerateContent?alt=sse');
   });
 
+  it('sets the reasoning level for Gemini 3 models', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => sse(text('ok', 'STOP')));
+    vi.stubGlobal('fetch', fetchMock);
+    await new Gemini('key', ['gemini-3-flash-preview']).stream({ system: 's', prompt: 'p', thinking: 'minimal' }, async () => {});
+    await new Gemini('key', ['gemini-3-flash-preview']).stream({ system: 's', prompt: 'p' }, async () => {});
+    const levels = fetchMock.mock.calls.map(([, init]) => JSON.parse(init!.body as string).generationConfig.thinkingConfig.thinkingLevel);
+    expect(levels).toEqual(['minimal', 'low']);
+  });
+
   it('falls back to the next model when one is over quota', async () => {
     const fetchMock = vi
       .fn()

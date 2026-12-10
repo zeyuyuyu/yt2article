@@ -10,6 +10,8 @@ export interface GeminiCall {
   maxOutputTokens?: number;
   /** A response schema (OpenAPI subset). When set, the model replies with JSON matching it. */
   schema?: object;
+  /** Reasoning before the answer, for Gemini 3. Defaults to `low`. */
+  thinking?: 'minimal' | 'low';
   signal?: AbortSignal;
 }
 
@@ -121,18 +123,18 @@ function requestBody(model: string, call: GeminiCall) {
     generationConfig: {
       temperature: call.temperature ?? 0.6,
       maxOutputTokens: call.maxOutputTokens ?? 8192,
-      thinkingConfig: thinkingFor(model),
+      thinkingConfig: thinkingFor(model, call.thinking),
       ...(call.schema && { responseMimeType: 'application/json', responseSchema: call.schema }),
     },
   };
 }
 
 /**
- * Keeps reasoning minimal: the article must start streaming quickly, and these are reformatting and
- * summarising tasks rather than puzzles. Gemini 3 takes a level; 2.5 Flash takes a budget (0 = off).
+ * Keeps reasoning short: these are reformatting and summarising tasks rather than puzzles.
+ * Gemini 3 takes a level; 2.5 Flash takes a budget (0 = off).
  */
-function thinkingFor(model: string): object | undefined {
-  if (model.startsWith('gemini-3')) return { thinkingLevel: 'low' };
+function thinkingFor(model: string, level: GeminiCall['thinking'] = 'low'): object | undefined {
+  if (model.startsWith('gemini-3')) return { thinkingLevel: level };
   if (/^gemini-2\.5-flash/.test(model)) return { thinkingBudget: 0 };
   return undefined;
 }

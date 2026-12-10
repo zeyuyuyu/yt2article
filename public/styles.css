@@ -76,6 +76,7 @@ input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px
 .paste textarea { margin-top: 8px; font-size: 13px; }
 .form-actions { display: flex; align-items: center; gap: 12px; }
 .hint { font-size: 12px; color: var(--faint); }
+@media (hover: none) { .hint { display: none; } }
 .form-error { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--danger-soft); color: var(--danger); font-size: 14px; }
 
 button.primary, .doc-actions button { padding: 9px 18px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); cursor: pointer; font-size: 14px; }
@@ -112,6 +113,8 @@ button.link { padding: 0; border: 0; background: none; color: var(--accent-ink);
 .chip.ignored b { text-decoration: none; }
 
 .status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 36px; padding: 8px 0 12px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+/* While writing, keep the progress and the Stop button in reach under the top bar. */
+.status[data-kind="working"] { position: sticky; top: 56px; z-index: 5; background: var(--bg); }
 .status[data-kind="error"] { color: var(--danger); }
 .status[data-kind="done"] .status-icon { color: var(--hue-1); }
 .status .link { margin-left: 4px; }

@@ -1,7 +1,7 @@
 /**
  * The article format contract.
  *
- * Gemini is asked to write a small Markdown dialect (see `article/prompts.ts`). This module is the
+ * Gemini is asked to write a small Markdown dialect (see `article/writer.ts`). This module is the
  * single parser for it: the browser uses `parseLine` to render the stream line by line, and the
  * Worker uses `splitChapters` to find a chapter's text for its 5W1H summary. Both sides count
  * chapters the same way, so a chapter index means the same thing everywhere.

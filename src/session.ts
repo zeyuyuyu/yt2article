@@ -1,8 +1,9 @@
 import { DurableObject } from 'cloudflare:workers';
 import { videoContext } from './article/context';
 import { DEFAULT_SPEC, parseRequirement } from './article/requirements';
+import { identifySpeakers } from './article/speakers';
 import { summarizeChapter } from './article/summary';
-import { ARTICLE_INSTRUCTION, articleSystemPrompt } from './article/writer';
+import { articleInstruction, articleSystemPrompt } from './article/writer';
 import { AppError, attempt, toAppError, type Result } from './errors';
 import { Gemini } from './gemini';
 import { parseLine, splitChapters } from './shared/markdown';
@@ -35,6 +36,8 @@ interface State {
 /** Articles and their saved context are deleted after this long. */
 const RETENTION_MS = 30 * 24 * 3600 * 1000;
 const MAX_OUTPUT_TOKENS = 32_768;
+/** Shown in place of the parsed requirement when parsing failed, so the user knows it was not applied. */
+const UNPARSED_SPEC: GenerationSpec = { ...DEFAULT_SPEC, ignored: ['Gemini 暂时繁忙，没能解析生成要求，本文按默认方式生成'] };
 
 /**
  * One instance per generated article. It holds everything the article was generated from (video
@@ -138,25 +141,45 @@ export class ArticleSession extends DurableObject<Env> {
       const { text, truncated } = transcriptToPrompt(transcript);
       const context = videoContext(transcript.video, text, transcript.timed, truncated);
       const { video } = transcript;
-      await emit({ type: 'meta', id: input.id, video, source, segments: transcript.segments.length, timed: transcript.timed, truncated });
-
-      let spec = DEFAULT_SPEC;
-      if (input.requirement) {
-        await emit({ type: 'status', stage: 'spec', message: '正在理解生成要求…' });
-        spec = await parseRequirement(Gemini.fromEnv(this.env, 'light'), input.requirement, abort.signal);
-      }
-      await emit({ type: 'spec', spec });
-
-      const meta: Meta = { id: input.id, createdAt: Date.now(), video, source, spec };
+      // Saved before the browser learns the id, so the permalink it switches to always exists.
+      const meta: Meta = { id: input.id, createdAt: Date.now(), video, source, spec: DEFAULT_SPEC };
       await storage.put({ meta, context, article, state: { status: 'streaming' } satisfies State });
       await storage.setAlarm(Date.now() + RETENTION_MS);
       saved = true;
+      await emit({ type: 'meta', id: input.id, video, source, segments: transcript.segments.length, timed: transcript.timed, truncated });
+
+      // Two short structured calls, in parallel: the requirement's four dimensions, and who is speaking.
+      // Neither is worth losing the article over; a failure falls back to the defaults.
+      const orElse = <T>(fallback: T, what: string) => (error: unknown): T => {
+        if (abort.signal.aborted) throw error;
+        console.warn(`${what} failed, writing without it:`, toAppError(error).body.message);
+        return fallback;
+      };
+      await emit({ type: 'status', stage: 'spec', message: input.requirement ? '正在理解生成要求，识别说话人…' : '正在识别说话人…' });
+      const light = Gemini.fromEnv(this.env, 'light');
+      const [spec, speakers] = await Promise.all([
+        input.requirement
+          ? parseRequirement(light, input.requirement, abort.signal).catch(orElse(UNPARSED_SPEC, 'requirement parsing'))
+          : DEFAULT_SPEC,
+        identifySpeakers(light, context, abort.signal).catch(orElse([], 'speaker identification')),
+      ]);
+      if (spec !== DEFAULT_SPEC) await storage.put('meta', { ...meta, spec });
+      await emit({ type: 'spec', spec });
 
       await emit({ type: 'status', stage: 'writing', message: '正在撰写文章…' });
       let scanned = 0;
       const seconds = video.lengthSeconds ?? (transcript.timed ? transcript.segments.at(-1)?.start : undefined);
-      const system = articleSystemPrompt(spec, transcript.timed, seconds && seconds / 60);
-      const call = { system, prompt: context + ARTICLE_INSTRUCTION, maxOutputTokens: MAX_OUTPUT_TOKENS, signal: abort.signal };
+      const minutes = seconds && seconds / 60;
+      const system = articleSystemPrompt(spec, { timed: transcript.timed, minutes, speakers });
+      // Minimal reasoning: given a firm length, Gemini 3 Flash otherwise drafted the whole article in its
+      // hidden thoughts and sent nothing for 40-100 s, then all of it at once.
+      const call = {
+        system,
+        prompt: context + articleInstruction(spec, minutes),
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
+        thinking: 'minimal' as const,
+        signal: abort.signal,
+      };
       const { model, finishReason } = await Gemini.fromEnv(this.env).stream(call, async (delta) => {
         article += delta;
         // A complete chapter heading means the chapter before it is final. Save before forwarding the
