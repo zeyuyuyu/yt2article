@@ -35,8 +35,9 @@ const TRY_NEXT_MODEL = new Set([404, 429, 500, 503]);
  */
 const JSON_ATTEMPT_MS = 12_000;
 /**
- * Free-tier demand spikes ("high demand" 503s) usually pass within seconds; one such spike refused all
- * four article models at the same moment. When any model was overloaded, the list gets a second round.
+ * Free-tier demand spikes ("high demand" 503s) usually pass within seconds: a live run once found every
+ * article model refusing at the same moment, and all answered again seconds later. When any model was
+ * overloaded, the list gets a second round.
  */
 const ROUNDS = 2;
 const OVERLOAD_PAUSE_MS = 2_000;
