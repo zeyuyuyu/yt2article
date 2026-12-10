@@ -34,6 +34,12 @@ const TRY_NEXT_MODEL = new Set([404, 429, 500, 503]);
  * treated as unavailable and the next one is tried.
  */
 const JSON_ATTEMPT_MS = 12_000;
+/**
+ * Free-tier demand spikes ("high demand" 503s) usually pass within seconds; one such spike refused all
+ * four article models at the same moment. When any model was overloaded, the list gets a second round.
+ */
+const ROUNDS = 2;
+const OVERLOAD_PAUSE_MS = 2_000;
 
 export class Gemini {
   constructor(
@@ -83,36 +89,54 @@ export class Gemini {
     }
   }
 
-  /** `attemptMs` bounds each model's wait for response headers (for generateContent, the whole answer). */
+  /** Tries the models in order, and the whole list once more after a pause if any of them was overloaded. */
   private async send(method: string, call: GeminiCall, attemptMs?: number): Promise<{ response: Response; model: string }> {
     if (!this.apiKey) throw new AppError('GEMINI_CONFIG', '服务端尚未配置 GEMINI_API_KEY。', 500);
     let lastError: AppError | undefined;
-    for (const model of this.models) {
-      const attempt = new AbortController();
-      const timer = attemptMs ? setTimeout(() => attempt.abort(), attemptMs) : null;
-      let response: Response;
-      try {
-        response = await fetch(`${this.baseUrl}/models/${model}:${method}`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-goog-api-key': this.apiKey },
-          body: JSON.stringify(requestBody(model, call)),
-          signal: call.signal ? AbortSignal.any([call.signal, attempt.signal]) : attempt.signal,
-        });
-      } catch (error) {
-        // Only our own deadline moves on to the next model; the caller's abort ends the call.
-        if (!attempt.signal.aborted || call.signal?.aborted) throw error;
-        lastError = new AppError('GEMINI_UNAVAILABLE', 'Gemini 响应太慢，请稍后重试。', 504);
-        console.warn(`gemini ${model} gave no answer within ${attemptMs} ms`);
-        continue;
-      } finally {
-        clearTimeout(timer);
+    for (let round = 1; round <= ROUNDS; round++) {
+      if (round > 1) {
+        await new Promise((resolve) => setTimeout(resolve, OVERLOAD_PAUSE_MS));
+        call.signal?.throwIfAborted();
       }
-      if (response.ok) return { response, model };
-      lastError = toError(response.status, await response.text());
-      console.warn(`gemini ${model} failed with ${response.status}`, lastError.message);
-      if (!TRY_NEXT_MODEL.has(response.status)) break;
+      let overloaded = false;
+      for (const model of this.models) {
+        const response = await this.post(this.apiKey, model, method, call, attemptMs);
+        if (response?.ok) return { response, model };
+        if (!response) {
+          lastError = new AppError('GEMINI_UNAVAILABLE', 'Gemini 响应太慢，请稍后重试。', 504);
+          console.warn(`gemini ${model} gave no answer within ${attemptMs} ms`);
+          continue;
+        }
+        lastError = toError(response.status, await response.text());
+        console.warn(`gemini ${model} failed with ${response.status}`, lastError.message);
+        if (!TRY_NEXT_MODEL.has(response.status)) throw lastError;
+        if (response.status >= 500) overloaded = true;
+      }
+      if (!overloaded) break;
     }
     throw lastError ?? new AppError('GEMINI_CONFIG', '没有配置可用的 Gemini 模型。', 500);
+  }
+
+  /**
+   * One request to one model. `attemptMs` bounds the wait for response headers (for generateContent, the
+   * whole answer); missing it returns undefined, while the caller's own abort throws.
+   */
+  private async post(apiKey: string, model: string, method: string, call: GeminiCall, attemptMs?: number): Promise<Response | undefined> {
+    const attempt = new AbortController();
+    const timer = attemptMs ? setTimeout(() => attempt.abort(), attemptMs) : null;
+    try {
+      return await fetch(`${this.baseUrl}/models/${model}:${method}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+        body: JSON.stringify(requestBody(model, call)),
+        signal: call.signal ? AbortSignal.any([call.signal, attempt.signal]) : attempt.signal,
+      });
+    } catch (error) {
+      if (!attempt.signal.aborted || call.signal?.aborted) throw error;
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 

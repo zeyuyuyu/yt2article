@@ -47,6 +47,29 @@ describe('Gemini.stream', () => {
     expect(result.model).toBe('m2');
   });
 
+  it('gives the list a second round when every model was overloaded', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('{}', { status: 503 }))
+      .mockResolvedValueOnce(new Response('{}', { status: 503 }))
+      .mockResolvedValueOnce(sse(text('ok', 'STOP')));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = new Gemini('key', ['m1', 'm2']).stream({ system: 's', prompt: 'p' }, async () => {});
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect((await result).model).toBe('m1');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not repeat the list for a lack of quota', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 429 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(new Gemini('key', ['m1', 'm2']).stream({ system: 's', prompt: 'p' }, async () => {})).rejects.toMatchObject({ code: 'GEMINI_QUOTA' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('does not fall back on a bad API key', async () => {
     const fetchMock = vi.fn(async () => new Response('{"error":{"message":"API key not valid"}}', { status: 400 }));
     vi.stubGlobal('fetch', fetchMock);
